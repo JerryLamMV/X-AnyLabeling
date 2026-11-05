@@ -1,8 +1,6 @@
 """Tests for the auto-labeling state store."""
 
 import json
-import os
-import tempfile
 
 import pytest
 
@@ -16,6 +14,23 @@ def isolated(tmp_path, monkeypatch):
         state_store, "state_path", lambda: str(tmp_path / "state.json")
     )
     return tmp_path / "state.json"
+
+
+def _bind_slots(cls):
+    """Attach the real slot implementations to a plain harness class."""
+    from anylabeling.views.labeling.widgets.auto_labeling import (
+        auto_labeling as al_module,
+    )
+
+    for name in (
+        "on_conf_value_changed",
+        "on_iou_value_changed",
+        "on_min_area_value_changed",
+        "_persist_params_debounced",
+        "_flush_pending_params",
+    ):
+        setattr(cls, name, getattr(al_module.AutoLabelingWidget, name))
+    return cls
 
 
 def test_defaults_when_file_missing(isolated):
@@ -145,37 +160,126 @@ def test_slot_persists_changed_param(isolated, monkeypatch):
         def set_auto_labeling_min_area(self, value):
             pushed.append(("min_area", value))
 
+    @_bind_slots
     class _Harness:
         model_manager = _ManagerStub()
 
     harness = _Harness()
+    harness._pending_param_update = {}
 
     al_module.AutoLabelingWidget.on_conf_value_changed(harness, 0.55)
     assert pushed[-1] == ("conf", 0.55)
-    assert state_store.load_state()["params"]["conf"] == 0.55
 
     al_module.AutoLabelingWidget.on_iou_value_changed(harness, 0.65)
-    assert state_store.load_state()["params"]["iou"] == 0.65
-
     al_module.AutoLabelingWidget.on_min_area_value_changed(harness, 777.0)
-    assert state_store.load_state()["params"]["min_area"] == 777.0
+
+    # Writes are debounced; flush the pending update synchronously.
+    al_module.AutoLabelingWidget._flush_pending_params(harness)
+
+    params = state_store.load_state()["params"]
+    assert params["conf"] == 0.55
+    assert params["iou"] == 0.65
+    assert params["min_area"] == 777.0
 
 
-def test_restore_prefers_state_over_yaml_defaults(isolated):
-    """Saved params must win over the model config's defaults."""
+def test_on_new_model_loaded_prefers_saved_values(isolated):
+    """A model load must keep the user's saved params, not the yaml ones.
+
+    Regression test: writing the yaml defaults through setValue used to
+    emit valueChanged, which persisted them over the user's state, so the
+    panel and the file both ended up with the model's defaults.
+    """
+    from PyQt6.QtWidgets import QApplication
+
+    from anylabeling.views.labeling.widgets.auto_labeling import (
+        auto_labeling as al_module,
+    )
+
+    app = QApplication.instance() or QApplication([])
     state_store.save_state(
         {
             "version": 1,
             "last_model": None,
-            "params": {"conf": 0.7, "iou": 0.8, "min_area": 1234.0},
+            "params": {"conf": 0.70, "iou": 0.80, "min_area": 1234.0},
         }
     )
 
-    state = state_store.load_state()
+    written = []
 
-    assert state["params"]["conf"] == 0.7
-    assert state["params"]["iou"] == 0.8
-    assert state["params"]["min_area"] == 1234.0
+    class _Spin:
+        """Spin box double that records setValue and mimics valueChanged."""
+
+        def __init__(self, on_change):
+            self.value = 0.0
+            self._on_change = on_change
+            self._blocked = False
+
+        def blockSignals(self, flag):
+            self._blocked = flag
+
+        def setValue(self, value):
+            self.value = value
+            if not self._blocked:
+                self._on_change(value)
+
+    class _ManagerStub:
+        loaded_model_config = {
+            "type": "yolo11",
+            "conf_threshold": 0.50,
+            "iou_threshold": 0.55,
+            "min_area": 0,
+        }
+        model = object()
+
+        def set_auto_labeling_conf(self, value):
+            written.append(("conf", value))
+
+        def set_auto_labeling_iou(self, value):
+            written.append(("iou", value))
+
+        def set_auto_labeling_min_area(self, value):
+            written.append(("min_area", value))
+
+    class _Button:
+        def setEnabled(self, flag):
+            pass
+
+    @_bind_slots
+    class _Harness:
+        # The slots the spin boxes call back into, mirroring the real
+        # widget's signal wiring.
+
+        def __init__(self):
+            self.model_manager = _ManagerStub()
+            self.model_selection_button = _Button()
+            self.initial_preserve_annotations_state = False
+            self.edit_conf = _Spin(self.on_conf_value_changed)
+            self.edit_iou = _Spin(self.on_iou_value_changed)
+            self.edit_min_area = _Spin(self.on_min_area_value_changed)
+
+        def tr(self, text):
+            return text
+
+        def on_reset_tracker(self):
+            pass
+
+        def on_preserve_existing_annotations_state_changed(self, state):
+            pass
+
+    harness = _Harness()
+    al_module.AutoLabelingWidget.on_new_model_loaded(
+        harness, {"type": "yolo11"}
+    )
+
+    assert harness.edit_conf.value == 0.70
+    assert harness.edit_iou.value == 0.80
+    assert harness.edit_min_area.value == 1234.0
+    # The saved values survive on disk too.
+    assert state_store.load_state()["params"] == {
+        "conf": 0.70,
+        "iou": 0.80,
+        "min_area": 1234.0,
+    }
 
 
 def test_last_model_with_missing_name_is_dropped(isolated):
@@ -270,3 +374,38 @@ def test_restore_warns_when_model_is_gone(isolated, monkeypatch):
 
     assert seen, "expected a warning dialog for the missing model"
     assert "_custom_deleted_model" in str(seen[0])
+
+
+def test_huge_integer_does_not_escape_as_overflow(isolated):
+    """JSON integers are unbounded; OverflowError is not a ValueError."""
+    isolated.write_text(
+        '{"params": {"conf": ' + "9" * 400 + "}}", encoding="utf-8"
+    )
+
+    state = state_store.load_state()
+
+    assert state["params"]["conf"] == state_store.DEFAULT_PARAMS["conf"]
+
+
+def test_non_finite_values_fall_back_to_defaults(isolated):
+    """NaN and Infinity would be clamped by the spin box, not shown as-is."""
+    isolated.write_text(
+        '{"params": {"conf": NaN, "iou": Infinity, "min_area": -Infinity}}',
+        encoding="utf-8",
+    )
+
+    params = state_store.load_state()["params"]
+
+    assert params["conf"] == state_store.DEFAULT_PARAMS["conf"]
+    assert params["iou"] == state_store.DEFAULT_PARAMS["iou"]
+    assert params["min_area"] == state_store.DEFAULT_PARAMS["min_area"]
+
+
+def test_update_params_rejects_overflow_without_raising(isolated):
+    state_store.update_params(conf=0.5)
+
+    assert state_store.update_params(conf=10**400, iou=0.7) is True
+
+    params = state_store.load_state()["params"]
+    assert params["conf"] == 0.5   # unchanged
+    assert params["iou"] == 0.7

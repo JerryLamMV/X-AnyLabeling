@@ -6,12 +6,25 @@ state file must never stop the application from starting.
 """
 
 import json
+import math
 import os
 
 from anylabeling.views.labeling.logger import logger
 
 DEFAULT_PARAMS = {"conf": 0.25, "iou": 0.45, "min_area": 0.0}
 _VERSION = 1
+
+# JSON integers are unbounded, so a hand-edited file can hold a value
+# too large for a float. OverflowError is not a ValueError subclass.
+_COERCION_ERRORS = (TypeError, ValueError, OverflowError)
+
+
+def _as_finite_float(value):
+    """Return ``value`` as a finite float, or raise."""
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"not finite: {value!r}")
+    return number
 
 
 def state_path() -> str:
@@ -34,8 +47,8 @@ def _coerce_params(raw) -> dict:
         if key not in raw:
             continue
         try:
-            params[key] = float(raw[key])
-        except (TypeError, ValueError):
+            params[key] = _as_finite_float(raw[key])
+        except _COERCION_ERRORS:
             logger.warning(
                 "Ignoring invalid auto-labeling state value "
                 f"{key}={raw[key]!r}"
@@ -94,6 +107,8 @@ def save_state(state: dict) -> bool:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(state, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
         return True
     except Exception as exc:  # noqa: BLE001
@@ -113,8 +128,8 @@ def update_params(**kwargs) -> bool:
         if key not in state["params"]:
             continue
         try:
-            state["params"][key] = float(value)
-        except (TypeError, ValueError):
+            state["params"][key] = _as_finite_float(value)
+        except _COERCION_ERRORS:
             logger.warning(f"Ignoring invalid {key}={value!r}")
     return save_state(state)
 

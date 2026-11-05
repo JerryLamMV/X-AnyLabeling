@@ -5,7 +5,14 @@ import collections
 from anylabeling.config import get_config
 
 from PyQt6 import uic
-from PyQt6.QtCore import Qt, pyqtSignal, pyqtSlot, QPoint, QTimer
+from PyQt6.QtCore import (
+    Qt,
+    pyqtSignal,
+    pyqtSlot,
+    QObject,
+    QPoint,
+    QTimer,
+)
 from PyQt6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -482,6 +489,7 @@ class AutoLabelingWidget(QWidget):
 
         # Restore the previous session after the window is up, so a slow
         # model load cannot delay the first paint.
+        self._restoring_model = None
         QTimer.singleShot(0, self._restore_last_session)
 
     def _restore_last_session(self):
@@ -514,23 +522,50 @@ class AutoLabelingWidget(QWidget):
                 self.tr("Model unavailable"),
                 self.tr(
                     "The model you used last time is no longer available:"
-                    f"\n\n{name}\n\nPlease select a model manually."
-                ),
+                    "\n\n{name}\n\nPlease select a model manually."
+                ).format(name=name),
             )
             return
 
+        # Loading is asynchronous: the failure shows up on model_loaded
+        # carrying an empty config, not as an exception here.
+        self._restoring_model = name
         try:
+            self.model_manager.model_loaded.connect(
+                self._on_restore_model_loaded
+            )
             self.on_model_selected(provider, name)
         except Exception as exc:  # noqa: BLE001
-            logger.warning(f"Could not restore model {name}: {exc}")
-            QMessageBox.warning(
-                self,
-                self.tr("Model unavailable"),
-                self.tr(
-                    "Failed to load the model you used last time:"
-                    f"\n\n{name}\n\n{exc}"
-                ),
+            self._restoring_model = None
+            self._warn_restore_failed(name, exc)
+
+    @pyqtSlot(dict)
+    def _on_restore_model_loaded(self, model_config):
+        """Surface an asynchronous failure of the startup model load."""
+        pending = getattr(self, "_restoring_model", None)
+        if pending is None:
+            return
+        self._restoring_model = None
+        try:
+            self.model_manager.model_loaded.disconnect(
+                self._on_restore_model_loaded
             )
+        except TypeError:
+            pass
+        if model_config:
+            return
+        self._warn_restore_failed(pending, None)
+
+    def _warn_restore_failed(self, name, error):
+        """Tell the user the remembered model could not be loaded."""
+        message = self.tr(
+            "Failed to load the model you used last time:"
+            "\n\n{name}\n\n{detail}\n\nPlease select a model manually."
+        ).format(
+            name=name,
+            detail=str(error) if error else self.tr("see the log for details"),
+        )
+        QMessageBox.warning(self, self.tr("Model unavailable"), message)
 
     def _split_label_and_shortcut(self, text):
         normalized = str(text).strip()
@@ -841,6 +876,15 @@ class AutoLabelingWidget(QWidget):
         if "remote_server" in model_name.lower():
             config_path = self.model_info[model_name].get("config_path")
             if config_path and config_path.startswith(":/"):
+                # Restoring a remote-server model must not prompt: the
+                # saved settings are already in the user config, and a
+                # modal dialog on startup would block the launch.
+                if getattr(self, "_restoring_model", None) is not None:
+                    self.new_model_selected.emit(
+                        self.model_info[model_name]["config_path"]
+                    )
+                    state_store.update_last_model(provider, model_name)
+                    return
                 try:
                     user_config = get_config()
                     remote_settings = user_config.get(
@@ -1203,7 +1247,10 @@ class AutoLabelingWidget(QWidget):
         """Enable model select combobox"""
         self.model_selection_button.setEnabled(True)
 
-        # Reset controls to initial values when the model changes
+        # Reset controls to initial values when the model changes.
+        # Nothing here may touch a widget: setValue emits valueChanged,
+        # which persists the value, and that would overwrite the user's
+        # saved tuning with the model config's defaults.
         try:
             if (
                 self.model_manager.loaded_model_config["type"]
@@ -1217,13 +1264,10 @@ class AutoLabelingWidget(QWidget):
                     initial_iou_value = self.model_manager.loaded_model_config[
                         "nms_threshold"
                     ]
-                self.edit_iou.setValue(initial_iou_value)
             else:
                 initial_iou_value = 0.0
-                self.edit_iou.setValue(initial_iou_value)
         except Exception as _:
             initial_iou_value = 0.0
-            self.edit_iou.setValue(initial_iou_value)
 
         try:
             if (
@@ -1249,33 +1293,40 @@ class AutoLabelingWidget(QWidget):
                             "confidence_threshold"
                         ]
                     )
-                self.edit_conf.setValue(initial_conf_value)
             else:
                 initial_conf_value = 0.0
-                self.edit_conf.setValue(initial_conf_value)
         except Exception as _:
             initial_conf_value = 0.0
-            self.edit_conf.setValue(initial_conf_value)
 
         try:
             initial_min_area_value = float(
                 self.model_manager.loaded_model_config.get("min_area", 0) or 0
             )
-            self.edit_min_area.setValue(initial_min_area_value)
         except Exception as _:
             initial_min_area_value = 0.0
-            self.edit_min_area.setValue(initial_min_area_value)
 
         # A value the user set in a previous session outranks the model
         # config's defaults, otherwise switching models would silently
         # discard their tuning.
-        saved = state_store.load_state()["params"]
+        try:
+            saved = state_store.load_state()["params"]
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"Could not read saved params: {exc}")
+            saved = dict(state_store.DEFAULT_PARAMS)
         initial_conf_value = saved["conf"]
         initial_iou_value = saved["iou"]
         initial_min_area_value = saved["min_area"]
-        self.edit_conf.setValue(initial_conf_value)
-        self.edit_iou.setValue(initial_iou_value)
-        self.edit_min_area.setValue(initial_min_area_value)
+
+        # Write the effective values once, with signals blocked, so the
+        # change slots do not persist them again.
+        for widget, value in (
+            (self.edit_conf, initial_conf_value),
+            (self.edit_iou, initial_iou_value),
+            (self.edit_min_area, initial_min_area_value),
+        ):
+            widget.blockSignals(True)
+            widget.setValue(value)
+            widget.blockSignals(False)
 
         self.on_reset_tracker()
         self.on_iou_value_changed(initial_iou_value)
@@ -1431,20 +1482,56 @@ class AutoLabelingWidget(QWidget):
     def on_close(self):
         return True
 
+    def _persist_params_debounced(self, **kwargs):
+        """Queue a state write, coalescing rapid spin-box changes.
+
+        Holding a spin box arrow fires valueChanged many times a second,
+        and each write is a full read-modify-write of the state file on
+        the UI thread. Batching them keeps the panel responsive without
+        changing what gets stored.
+        """
+        pending = getattr(self, "_pending_param_update", None)
+        if pending is None:
+            pending = {}
+            self._pending_param_update = pending
+        pending.update(kwargs)
+
+        timer = getattr(self, "_param_save_timer", None)
+        if timer is None:
+            # Parent only when this really is a QObject; the restore
+            # path also runs against lightweight harnesses in tests.
+            parent = self if isinstance(self, QObject) else None
+            self._param_save_timer = QTimer(parent)
+            self._param_save_timer.setSingleShot(True)
+            self._param_save_timer.setInterval(300)
+            self._param_save_timer.timeout.connect(
+                self._flush_pending_params
+            )
+            timer = self._param_save_timer
+        timer.start()
+
+    def _flush_pending_params(self):
+        """Write whatever parameter changes accumulated."""
+        pending = getattr(self, "_pending_param_update", None)
+        if not pending:
+            return
+        self._pending_param_update = {}
+        state_store.update_params(**pending)
+
     def on_conf_value_changed(self, value):
         """Handle conf value changed"""
         self.model_manager.set_auto_labeling_conf(value)
-        state_store.update_params(conf=value)
+        self._persist_params_debounced(conf=value)
 
     def on_iou_value_changed(self, value):
         """Handle iou value changed"""
         self.model_manager.set_auto_labeling_iou(value)
-        state_store.update_params(iou=value)
+        self._persist_params_debounced(iou=value)
 
     def on_min_area_value_changed(self, value):
         """Handle min area value changed"""
         self.model_manager.set_auto_labeling_min_area(value)
-        state_store.update_params(min_area=value)
+        self._persist_params_debounced(min_area=value)
 
     def _on_toggle_preserve_existing_annotations_toggled(self, checked):
         """Handle toggle button state change - update UI and notify backend"""
