@@ -47,7 +47,10 @@ from anylabeling.app_info import __version__
 from anylabeling.config import get_work_directory
 from anylabeling.views.labeling.chatbot import *
 from anylabeling.views.labeling.logger import logger
-from anylabeling.views.labeling.schema import create_xlabel_template
+from anylabeling.views.labeling.schema import (
+    create_xlabel_template,
+    normalize_image_data,
+)
 from anylabeling.views.labeling.utils.general import open_url
 from anylabeling.views.labeling.utils.image import get_pil_img_dim
 from anylabeling.views.labeling.utils.qt import new_icon, new_icon_path
@@ -1765,6 +1768,7 @@ class ChatbotDialog(QDialog):
                 ]
 
                 # Save the file
+                normalize_image_data(data)
                 with open(label_file, "w", encoding="utf-8") as f:
                     json.dump(data, f, ensure_ascii=False, indent=2)
 

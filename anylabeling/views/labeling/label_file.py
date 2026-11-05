@@ -16,6 +16,7 @@ from .schema import (
     IMAGE_TAGS_FIELD,
     XLABEL_BASIC_FIELDS,
     create_xlabel_template,
+    normalize_image_data,
 )
 from .shape import Shape
 
@@ -188,6 +189,11 @@ class LabelFile:
                 continue
             assert key not in data
             data[key] = value
+        # ``other_data`` is copied verbatim and the assert above only guards
+        # keys the template already had, so a legacy base64 payload can reach
+        # the output here. Embedded images are no longer supported: such a
+        # key is written back as null, never as data.
+        normalize_image_data(data)
         temporary_file = None
         try:
             directory = osp.dirname(osp.abspath(filename))

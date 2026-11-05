@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import tempfile
@@ -61,6 +62,70 @@ class TestLabelFileSave(unittest.TestCase):
                 self.assertEqual(f.read(), original_data)
             self.assertEqual(os.listdir(directory), ["annotation.json"])
             self.assertIsNone(label.filename)
+
+
+    def test_smuggled_image_data_is_written_as_null(self):
+        """``other_data`` must not be able to re-embed a base64 image.
+
+        ``other_data`` is copied into the JSON verbatim, and its assert only
+        guards keys the template already has. ``imageData`` is not one of
+        them, so a caller could smuggle a base64 payload back in.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            filename = os.path.join(directory, "annotation.json")
+            label = label_file.LabelFile()
+            label.save(
+                filename=filename,
+                shapes=[],
+                image_path="image.png",
+                image_height=1,
+                image_width=1,
+                other_data={"imageData": "BASE64BLOB"},
+            )
+
+            with open(filename, "r", encoding="utf-8") as label_stream:
+                data = json.load(label_stream)
+            self.assertIn("imageData", data)
+            self.assertIsNone(data["imageData"])
+
+    def test_legacy_embedded_image_is_rewritten_as_null(self):
+        """Re-saving a legacy file drops the base64 payload, keeping null."""
+        with tempfile.TemporaryDirectory() as directory:
+            filename = os.path.join(directory, "annotation.json")
+            png = base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlE"
+                "QVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+            )
+            image_path = os.path.join(directory, "image.png")
+            with open(image_path, "wb") as image_file:
+                image_file.write(png)
+            legacy = {
+                "version": "4.0.0",
+                "flags": {},
+                "shapes": [],
+                "imagePath": "image.png",
+                "imageData": base64.b64encode(png).decode(),
+                "imageHeight": 1,
+                "imageWidth": 1,
+            }
+            with open(filename, "w", encoding="utf-8") as label_stream:
+                json.dump(legacy, label_stream)
+
+            label = label_file.LabelFile(filename)
+            label.save(
+                filename=filename,
+                shapes=[],
+                image_path="image.png",
+                image_height=1,
+                image_width=1,
+                other_data=label.other_data,
+                flags={},
+            )
+
+            with open(filename, "r", encoding="utf-8") as label_stream:
+                data = json.load(label_stream)
+            self.assertIsNone(data.get("imageData"))
+            self.assertEqual(data["shapes"], [])
 
 
 if __name__ == "__main__":

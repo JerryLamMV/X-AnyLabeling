@@ -11,7 +11,10 @@ from PyQt6.QtWidgets import QMessageBox, QProgressDialog
 
 from anylabeling.views.labeling.chatbot.utils import save_json
 from anylabeling.views.labeling.shape import Shape
-from anylabeling.views.labeling.schema import create_xlabel_template
+from anylabeling.views.labeling.schema import (
+    create_xlabel_template,
+    normalize_image_data,
+)
 from anylabeling.views.labeling.vqa.utils import AIWorkerThread
 
 from anylabeling.views.labeling.utils.general import (
@@ -297,7 +300,7 @@ class MultiTaskBatch(QObject):
                 ) or item.get("points") != original_shape.get("points"):
                     raise ValueError("Object changed during processing")
                 item.setdefault("attributes", {}).update(values)
-                save_json(data, label_path)
+                save_json(normalize_image_data(data), label_path)
                 with open(label_path, "rb") as stream:
                     self.files[label_path] = stream.read()
             self.succeeded += 1
@@ -466,7 +469,7 @@ class ClassificationBatch(MultiTaskBatch):
                 ):
                     data["checked"] = False
                 existing_flags.update(flags)
-                save_json(data, label_path)
+                save_json(normalize_image_data(data), label_path)
             self.succeeded += 1
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.failed += 1
