@@ -3002,6 +3002,19 @@ class LabelingWidget(LabelDialog):
         # Populate the File menu dynamically.
         self.update_file_menu()
 
+        # Reopen the last directory (and image) unless a file was named on
+        # the command line, which always wins. ``load=False`` only fills the
+        # file list; the queued ``load_file`` below does the actual loading.
+        if (
+            self.filename is None
+            and self.last_open_dir
+            and osp.isdir(self.last_open_dir)
+        ):
+            self.import_image_folder(self.last_open_dir, load=False)
+            saved_filename = self.settings.value("filename", "")
+            if saved_filename and str(saved_filename) in self.fn_to_index:
+                self.filename = str(saved_filename)
+
         # Since loading the file may take some time,
         # make sure it runs in the background.
         if self.filename is not None:

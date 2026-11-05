@@ -240,3 +240,74 @@ def test_restored_filter_ignores_non_string(make_window, tmp_path):
     widget.load_file(paths[1][0])
 
     assert widget.label_filter_combobox.text_box.currentText() in ("3.5", "")
+
+
+def test_startup_restores_dir_and_file(make_window, tmp_path):
+    paths = generate_images(tmp_path / "images", [1, 2], 32)
+    built = make_window(
+        seed={
+            "last_open_dir": str(tmp_path / "images"),
+            "filename": paths[2][0],
+        }
+    )
+    widget = built.labeling_widget.view
+    # The deferred load runs on the event loop.
+    QtWidgets.QApplication.instance().processEvents()
+    QtWidgets.QApplication.instance().processEvents()
+
+    assert widget.file_list_widget.count() == 2
+    assert widget.filename == paths[2][0]
+    assert len(widget.canvas.shapes) == 2
+
+
+def test_startup_restores_first_image_when_no_filename(make_window, tmp_path):
+    generate_images(tmp_path / "images", [1, 2], 32)
+    built = make_window(seed={"last_open_dir": str(tmp_path / "images")})
+    widget = built.labeling_widget.view
+
+    assert widget.file_list_widget.count() == 2
+    assert widget.filename == str(tmp_path / "images" / "polygons_001_0.png")
+
+
+def test_saved_filename_not_in_dir_falls_to_first(make_window, tmp_path):
+    generate_images(tmp_path / "images", [1, 2], 32)
+    built = make_window(
+        seed={
+            "last_open_dir": str(tmp_path / "images"),
+            "filename": str(tmp_path / "gone.png"),
+        }
+    )
+    widget = built.labeling_widget.view
+
+    assert widget.file_list_widget.count() == 2
+    assert widget.filename != str(tmp_path / "gone.png")
+    assert widget.filename == str(tmp_path / "images" / "polygons_001_0.png")
+
+
+def test_missing_last_dir_starts_blank(make_window, tmp_path):
+    built = make_window(
+        seed={
+            "last_open_dir": str(tmp_path / "nope"),
+            "filename": "",
+        }
+    )
+    widget = built.labeling_widget.view
+
+    assert widget.file_list_widget.count() == 0
+    assert widget.filename is None
+
+
+def test_cli_filename_takes_priority(make_window, tmp_path):
+    paths = generate_images(tmp_path / "images", [3], 32)
+    generate_images(tmp_path / "other", [1], 32)
+    built = make_window(
+        seed={
+            "last_open_dir": str(tmp_path / "other"),
+            "filename": str(tmp_path / "other" / "polygons_001_0.png"),
+        },
+        filename=paths[3][0],
+    )
+    widget = built.labeling_widget.view
+
+    assert widget.filename == paths[3][0]
+    assert widget.file_list_widget.count() == 0
