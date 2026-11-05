@@ -2207,6 +2207,10 @@ class LabelingWidget(LabelDialog):
             group_selected_shapes=group_selected_shapes,
             ungroup_selected_shapes=ungroup_selected_shapes,
         )
+        # The auto-labeling panel is shown at startup, so its dependent
+        # action must start enabled. ``toggle_auto_labeling_widget`` keeps
+        # the two in sync from then on.
+        self.actions.run_all_images.setEnabled(True)
 
         for digit_action in (
             self.actions.digit_shortcut_0,
@@ -2571,7 +2575,6 @@ class LabelingWidget(LabelDialog):
         # self.auto_labeling_widget.model_manager.request_next_files_requested.connect(
         #     lambda: self.inform_next_files(self.filename)
         # )
-        self.auto_labeling_widget.hide()  # Hide by default
         instruction_layout = QHBoxLayout()
         instruction_layout.setContentsMargins(0, 0, 0, 0)
         instruction_layout.setSpacing(2)

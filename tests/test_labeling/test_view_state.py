@@ -311,3 +311,20 @@ def test_cli_filename_takes_priority(make_window, tmp_path):
 
     assert widget.filename == paths[3][0]
     assert widget.file_list_widget.count() == 0
+
+
+def test_ai_panel_shown_by_default(window):
+    widget = window.labeling_widget.view
+    assert widget.auto_labeling_widget.isVisible() is True
+    assert widget.actions.run_all_images.isEnabled() is True
+
+
+def test_ai_panel_toggle_keeps_run_all_in_sync(window):
+    widget = window.labeling_widget.view
+    widget.toggle_auto_labeling_widget()
+    assert widget.auto_labeling_widget.isVisible() is False
+    assert widget.actions.run_all_images.isEnabled() is False
+
+    widget.toggle_auto_labeling_widget()
+    assert widget.auto_labeling_widget.isVisible() is True
+    assert widget.actions.run_all_images.isEnabled() is True
