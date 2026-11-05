@@ -66,7 +66,12 @@ class YOLOW_RAM(YOLO, RecognizeAnything):
 
         blob = YOLO.preprocess(self, image, upsample_mode="letterbox")
         outs = YOLO.inference(self, blob=blob)
-        boxes, class_ids, _, _, _ = YOLO.postprocess(self, outs)
+        boxes, class_ids, _, masks, keypoints = YOLO.postprocess(self, outs)
+        # Drop tiny detections before the tagging pass, so discarded
+        # objects never cost a RAM inference.
+        boxes, class_ids, _, _, _ = YOLO._filter_by_area(
+            self, boxes, class_ids, None, masks, keypoints
+        )
 
         shapes = []
         for box, cls_id in zip(boxes, class_ids):

@@ -15,6 +15,8 @@ class YOLOv10(YOLO):
             "button_run",
             "input_conf",
             "edit_conf",
+            "input_min_area",
+            "edit_min_area",
             "toggle_preserve_existing_annotations",
             "button_classes_filter",
         ]

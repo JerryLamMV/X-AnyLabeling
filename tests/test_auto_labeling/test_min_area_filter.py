@@ -26,6 +26,9 @@ class _FilterHarness:
 _FilterHarness._filter_by_area = (
     yolo_module.YOLO._filter_by_area
 )
+_FilterHarness.set_auto_labeling_min_area = (
+    yolo_module.YOLO.set_auto_labeling_min_area
+)
 
 
 def _boxes(*xyxy):
@@ -132,28 +135,140 @@ def test_masks_as_list_are_filtered_in_step():
     assert out_kpts == [[[1.0, 1.0]]]
 
 
-def test_reads_min_area_from_config():
-    """Pin the config key name YOLO.__init__ must read."""
-    fake = {"min_area": 42.5}
-    assert fake.get("min_area", 0) == 42.5
-
-
-def test_predict_shapes_filters_before_tracker():
-    """Predict_shapes must filter between postprocess and tracking.
-
-    Asserted against the source order rather than a live instance: YOLO
-    is a QObject and cannot be built without an ONNX session, but the
-    ordering guarantee is what the spec requires, and source order is
-    exactly that guarantee.
-    """
+def test_yolo_init_reads_min_area_from_config():
+    """YOLO.__init__ must wire the yaml key into self.min_area."""
     import inspect
+    import re
 
-    source = inspect.getsource(yolo_module.YOLO.predict_shapes)
-    postprocess_at = source.index("self.postprocess(outputs)")
-    filter_at = source.index("self._filter_by_area(")
-    tracker_at = source.index("self.tracker.update(")
+    source = inspect.getsource(yolo_module.YOLO.__init__)
+    match = re.search(
+        r"self\.min_area\s*=\s*self\._coerce_min_area\(\s*"
+        r"self\.config\.get\(\s*[\"']min_area[\"']",
+        source,
+    )
 
-    assert postprocess_at < filter_at < tracker_at
+    assert match, "YOLO.__init__ does not read the min_area config key"
+
+
+def test_coerce_min_area_handles_bad_config_values():
+    """A malformed yaml value must not crash model loading."""
+    assert yolo_module.YOLO._coerce_min_area("1000px") == 0.0
+    assert yolo_module.YOLO._coerce_min_area(None) == 0.0
+    assert yolo_module.YOLO._coerce_min_area(-5) == 0.0
+    assert yolo_module.YOLO._coerce_min_area("42.5") == 42.5
+
+def test_setter_rejects_non_numeric_value_without_raising():
+    """A bad value must not escape a Qt slot as an exception."""
+    harness = _FilterHarness(min_area=0.0)
+
+    harness.set_auto_labeling_min_area("not-a-number")
+
+    assert harness.min_area == 0.0
+
+
+def test_setter_clamps_negative_values():
+    harness = _FilterHarness(min_area=0.0)
+
+    harness.set_auto_labeling_min_area(-50.0)
+
+    assert harness.min_area == 0.0
+
+
+class _RecordingTracker:
+    """Tracker double that records the boxes it was handed."""
+
+    def __init__(self):
+        self.seen = None
+
+    def update(self, scores, boxes, class_ids, image):
+        self.seen = np.array(boxes, dtype=np.float32).reshape(-1, 4)
+        n = len(self.seen)
+        return np.empty((0, 7), dtype=np.float32)
+
+
+class _LiveHarness(yolo_module.YOLO):
+    """Real YOLO subclass wiring, without an ONNX session.
+
+    ``Model`` derives from ``QObject``, so the Qt base must be
+    initialised explicitly; everything else is stubbed per test.
+    """
+
+    def __init__(self, min_area, tracker=None):
+        from PyQt6.QtCore import QObject
+
+        QObject.__init__(self)
+        self.task = "det"
+        self.model_type = "yolo11"
+        self.min_area = min_area
+        self.replace = True
+        self.show_boxes = False
+        self.epsilon_factor = 0.005
+        self.tracker = tracker
+        self.image_shape = (480, 640, 3)
+        self.classes = ["a", "b"]
+
+    def preprocess(self, image, upsample_mode="letterbox"):
+        return np.zeros((1, 3, 64, 64), dtype=np.float32)
+
+    def inference(self, blob):
+        return [np.zeros((1, 7, 3), dtype=np.float32)]
+
+    def postprocess(self, outputs):
+        return (
+            _boxes([0, 0, 1, 1], [0, 0, 100, 100]),
+            np.array([0, 1]),
+            np.array([0.9, 0.8]),
+            None,
+            None,
+        )
+
+
+def test_predict_shapes_drops_small_detections(monkeypatch):
+    """The 1x1 box is dropped, the 100x100 box survives."""
+    monkeypatch.setattr(
+        yolo_module, "qt_img_to_rgb_cv_img", lambda image, path: image
+    )
+    harness = _LiveHarness(min_area=500.0)
+
+    result = harness.predict_shapes(
+        np.zeros((480, 640, 3), dtype=np.uint8)
+    )
+
+    assert len(result.shapes) == 1
+    assert result.shapes[0].points[2].x() == pytest.approx(100)
+
+
+def test_predict_shapes_keeps_everything_when_disabled(monkeypatch):
+    """min_area=0 must leave both detections in place."""
+    monkeypatch.setattr(
+        yolo_module, "qt_img_to_rgb_cv_img", lambda image, path: image
+    )
+    harness = _LiveHarness(min_area=0.0)
+
+    result = harness.predict_shapes(
+        np.zeros((480, 640, 3), dtype=np.uint8)
+    )
+
+    assert len(result.shapes) == 2
+
+
+def test_filter_runs_before_tracker(monkeypatch):
+    """Discarded detections must never reach the tracker."""
+    monkeypatch.setattr(
+        yolo_module, "qt_img_to_rgb_cv_img", lambda image, path: image
+    )
+    tracker = _RecordingTracker()
+    harness = _LiveHarness(min_area=500.0, tracker=tracker)
+
+    harness.predict_shapes(np.zeros((480, 640, 3), dtype=np.uint8))
+
+    assert tracker.seen is not None, "tracker was never called"
+    assert tracker.seen.shape == (1, 4)
+    # predict_shapes hands the tracker xywh, so the surviving 100x100
+    # box at the origin arrives as [cx, cy, w, h] = [50, 50, 100, 100].
+    np.testing.assert_array_equal(
+        tracker.seen[0], [50, 50, 100, 100]
+    )
 
 
 class _ManagerHarness:
@@ -191,3 +306,24 @@ def test_model_manager_ignores_min_area_without_loaded_model():
 
     # Must not raise.
     manager.set_auto_labeling_min_area(250.0)
+
+
+def test_seg_boxes_are_scaled_to_source_before_filtering(monkeypatch):
+    """Seg boxes must leave postprocess in source-image coordinates.
+
+    Without the rescale, a 640x640 letterboxed prediction carries boxes in
+    model input space, so the area filter would compare input-space areas
+    against a source-pixel threshold and let small objects through.
+    """
+    import inspect
+
+    source = inspect.getsource(yolo_module.YOLO.postprocess)
+    seg_branch_start = source.index('if self.task == "seg":')
+    # Both seg paths (end2end and plain) must rescale before returning.
+    seg_branch = source[seg_branch_start:]
+    obb_branch = seg_branch.index('elif self.task == "obb":')
+    seg_branch = seg_branch[:obb_branch]
+
+    assert seg_branch.count("scale_boxes(") == 2, (
+        "both the end-to-end and plain seg paths must rescale boxes"
+    )

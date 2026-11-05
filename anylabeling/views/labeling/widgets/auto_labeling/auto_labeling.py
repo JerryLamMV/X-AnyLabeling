@@ -1202,9 +1202,19 @@ class AutoLabelingWidget(QWidget):
             initial_conf_value = 0.0
             self.edit_conf.setValue(initial_conf_value)
 
+        try:
+            initial_min_area_value = float(
+                self.model_manager.loaded_model_config.get("min_area", 0) or 0
+            )
+            self.edit_min_area.setValue(initial_min_area_value)
+        except Exception as _:
+            initial_min_area_value = 0.0
+            self.edit_min_area.setValue(initial_min_area_value)
+
         self.on_reset_tracker()
         self.on_iou_value_changed(initial_iou_value)
         self.on_conf_value_changed(initial_conf_value)
+        self.on_min_area_value_changed(initial_min_area_value)
         self.on_preserve_existing_annotations_state_changed(
             self.initial_preserve_annotations_state
         )

@@ -116,7 +116,9 @@ class YOLO(Model):
         self.iou_thres = self.config.get("iou_threshold", 0.45)
         self.conf_thres = self.config.get("conf_threshold", 0.25)
         self.max_det = self.config.get("max_det", 300)
-        self.min_area = self.config.get("min_area", 0)
+        self.min_area = self._coerce_min_area(
+            self.config.get("min_area", 0)
+        )
         self.filter_classes = self.config.get("filter_classes", None)
         self.nc = len(self.classes)
         self.input_shape = (self.input_height, self.input_width)
@@ -262,12 +264,28 @@ class YOLO(Model):
         if value > 0:
             self.iou_thres = value
 
+    @staticmethod
+    def _coerce_min_area(value):
+        """Return ``value`` as a non-negative float, or 0 when unusable."""
+        try:
+            return max(0.0, float(value))
+        except (TypeError, ValueError):
+            logger.warning(
+                f"Ignoring invalid min_area config value {value!r}"
+            )
+            return 0.0
+
     def set_auto_labeling_min_area(self, value):
         """Set the minimum object area in pixels squared (0 disables)."""
-        min_area = float(value)
-        if min_area < 0:
-            min_area = 0.0
-        self.min_area = min_area
+        try:
+            min_area = float(value)
+        except (TypeError, ValueError):
+            logger.warning(
+                f"Invalid min_area value {value!r}; keeping "
+                f"{getattr(self, 'min_area', 0)}"
+            )
+            return
+        self.min_area = max(0.0, min_area)
 
     def set_auto_labeling_preserve_existing_annotations_state(self, state):
         """Toggle the preservation of existing annotations based on the checkbox state."""
@@ -527,6 +545,13 @@ class YOLO(Model):
                         self.input_shape,
                         upsample=True,
                     )  # HWC
+                    # process_mask needs letterboxed coordinates, so the
+                    # rescale must happen after it. Leaving boxes in model
+                    # input space would make downstream consumers (such as
+                    # the area filter) read them as source-image pixels.
+                    pred[:, :4] = scale_boxes(
+                        self.input_shape, pred[:, :4], img_shape
+                    )
             elif self.task == "obb":
                 pred[:, :4] = scale_boxes(
                     self.input_shape, pred[:, :4], img_shape, xywh=True
