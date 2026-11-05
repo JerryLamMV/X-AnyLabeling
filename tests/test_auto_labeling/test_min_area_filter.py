@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from anylabeling.services.auto_labeling.__base__ import yolo as yolo_module
+from anylabeling.services.auto_labeling import model_manager as mm_module
 
 
 class _FilterHarness:
@@ -153,3 +154,40 @@ def test_predict_shapes_filters_before_tracker():
     tracker_at = source.index("self.tracker.update(")
 
     assert postprocess_at < filter_at < tracker_at
+
+
+class _ManagerHarness:
+    """Carries only the state set_auto_labeling_min_area reads.
+
+    ``ModelManager`` derives from ``QObject``, whose metaclass refuses
+    instances built without ``__init__``. The production method is bound
+    onto a plain object instead, mirroring the YOLO harness above.
+    """
+
+
+_ManagerHarness.set_auto_labeling_min_area = (
+    mm_module.ModelManager.set_auto_labeling_min_area
+)
+
+
+def test_model_manager_forwards_min_area():
+    received = []
+
+    class _StubModel:
+        def set_auto_labeling_min_area(self, value):
+            received.append(value)
+
+    manager = _ManagerHarness()
+    manager.loaded_model_config = {"model": _StubModel()}
+
+    manager.set_auto_labeling_min_area(250.0)
+
+    assert received == [250.0]
+
+
+def test_model_manager_ignores_min_area_without_loaded_model():
+    manager = _ManagerHarness()
+    manager.loaded_model_config = None
+
+    # Must not raise.
+    manager.set_auto_labeling_min_area(250.0)

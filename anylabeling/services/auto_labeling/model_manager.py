@@ -1026,6 +1026,14 @@ class ModelManager(QObject):
             return
         self.loaded_model_config["model"].set_auto_labeling_iou(value)
 
+    def set_auto_labeling_min_area(self, value):
+        """Set the minimum object area in pixels squared."""
+        if self.loaded_model_config is None:
+            return
+        model = self.loaded_model_config.get("model")
+        if model and hasattr(model, "set_auto_labeling_min_area"):
+            model.set_auto_labeling_min_area(value)
+
     def set_auto_labeling_preserve_existing_annotations_state(self, state):
         if (
             self.loaded_model_config is not None
