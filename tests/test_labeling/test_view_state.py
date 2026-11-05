@@ -12,6 +12,9 @@ from anylabeling.resources import resources  # noqa: F401
 from anylabeling.views.labeling.settings.schema import load_template_config
 from anylabeling.views.mainwindow import MainWindow
 
+# Captured before any test monkeypatches ``QtCore.QSettings``.
+RealQSettings = QtCore.QSettings
+
 
 def generate_images(directory, counts, size):
     directory.mkdir(parents=True, exist_ok=True)
@@ -73,7 +76,167 @@ def window(tmp_path, monkeypatch):
     app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
 
 
+@pytest.fixture
+def make_window(tmp_path, monkeypatch):
+    """Factory: seed settings.ini, then build a MainWindow.
+
+    ``seed`` maps QSettings keys to values written before construction;
+    ``filename`` is forwarded to MainWindow as the CLI override.
+    """
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    monkeypatch.setattr(app_config, "_work_directory", str(tmp_path))
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(app_config, "current_config_file", str(config_file))
+    settings_class = QtCore.QSettings
+    monkeypatch.setattr(
+        QtCore,
+        "QSettings",
+        lambda *args: settings_class(
+            str(tmp_path / "settings.ini"), settings_class.Format.IniFormat
+        ),
+    )
+    built_windows = []
+
+    def factory(seed=None, filename=None):
+        if seed:
+            settings = settings_class(
+                str(tmp_path / "settings.ini"),
+                settings_class.Format.IniFormat,
+            )
+            for key, value in seed.items():
+                settings.setValue(key, value)
+            settings.sync()
+        built = MainWindow(
+            app,
+            config=copy.deepcopy(load_template_config()),
+            filename=filename,
+        )
+        built.resize(1600, 1000)
+        built.show()
+        app.processEvents()
+        built_windows.append(built)
+        return built
+
+    yield factory
+    for built in built_windows:
+        built.labeling_widget.view.dirty = False
+        built.close()
+        app.removeEventFilter(built.labeling_widget.view)
+        built.deleteLater()
+    app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+
+
 def test_fixture_boots_with_blank_canvas(window):
     view = window.labeling_widget.view
     assert view.filename is None
     assert view.file_list_widget.count() == 0
+
+
+def test_filter_survives_image_switch(window, tmp_path):
+    widget = window.labeling_widget.view
+    paths = generate_images(tmp_path / "images", [2, 1], 32)
+    widget.import_image_folder(str(tmp_path / "images"), load=False)
+    widget.load_file(paths[2][0])
+    widget.set_label_filter_value("object_1")
+    assert widget.label_filter_combobox.text_box.currentText() == "object_1"
+
+    widget.load_file(paths[1][0])
+    assert widget.label_filter_combobox.text_box.currentText() == "object_1"
+
+
+def test_filter_hides_other_labels_after_switch(window, tmp_path):
+    widget = window.labeling_widget.view
+    paths = generate_images(tmp_path / "images", [2, 1], 32)
+    widget.import_image_folder(str(tmp_path / "images"), load=False)
+    widget.load_file(paths[2][0])
+    widget.set_label_filter_value("object_1")
+    assert [s.label for s in widget.canvas.shapes if s.visible] == [
+        "object_1"
+    ]
+
+    widget.load_file(paths[1][0])
+    assert [s.label for s in widget.canvas.shapes if s.visible] == []
+
+
+def test_filter_reset_by_user_not_overridden(window, tmp_path):
+    widget = window.labeling_widget.view
+    paths = generate_images(tmp_path / "images", [2, 1], 32)
+    widget.import_image_folder(str(tmp_path / "images"), load=False)
+    widget.load_file(paths[2][0])
+    widget.set_label_filter_value("object_1")
+    widget.set_label_filter_value("")
+
+    widget.load_file(paths[1][0])
+    assert widget.label_filter_combobox.text_box.currentText() == ""
+    assert all(s.visible for s in widget.canvas.shapes)
+
+
+def test_filter_written_on_close(window, tmp_path):
+    widget = window.labeling_widget.view
+    paths = generate_images(tmp_path / "images", [2], 32)
+    widget.import_image_folder(str(tmp_path / "images"), load=False)
+    widget.load_file(paths[2][0])
+    widget.set_label_filter_value("object_1")
+    widget.dirty = False
+    window.close()
+
+    settings = RealQSettings(
+        str(tmp_path / "settings.ini"), RealQSettings.Format.IniFormat
+    )
+    assert settings.value("label_filter", "") == "object_1"
+
+
+def test_filter_not_written_when_empty(window, tmp_path):
+    widget = window.labeling_widget.view
+    paths = generate_images(tmp_path / "images", [2], 32)
+    widget.import_image_folder(str(tmp_path / "images"), load=False)
+    widget.load_file(paths[2][0])
+    widget.set_label_filter_value("object_1")
+    widget.set_label_filter_value("")
+    widget.dirty = False
+    window.close()
+
+    settings = RealQSettings(
+        str(tmp_path / "settings.ini"), RealQSettings.Format.IniFormat
+    )
+    assert settings.value("label_filter", "") == ""
+
+
+def test_restored_filter_applied_after_restart(make_window, tmp_path):
+    paths = generate_images(tmp_path / "images", [2], 32)
+    built = make_window(seed={"label_filter": "object_1"})
+    widget = built.labeling_widget.view
+    widget.import_image_folder(str(tmp_path / "images"), load=False)
+    widget.load_file(paths[2][0])
+
+    assert widget.label_filter_combobox.text_box.currentText() == "object_1"
+    assert [s.label for s in widget.canvas.shapes if s.visible] == [
+        "object_1"
+    ]
+
+
+def test_restored_filter_kept_when_missing_from_all_images(
+    make_window, tmp_path
+):
+    paths = generate_images(tmp_path / "images", [2, 1], 32)
+    built = make_window(seed={"label_filter": "ghost"})
+    widget = built.labeling_widget.view
+    widget.import_image_folder(str(tmp_path / "images"), load=False)
+
+    widget.load_file(paths[2][0])
+    assert widget.label_filter_combobox.text_box.currentText() == "ghost"
+
+    widget.load_file(paths[1][0])
+    assert widget.label_filter_combobox.text_box.currentText() == "ghost"
+    assert [s.label for s in widget.canvas.shapes if s.visible] == []
+
+
+def test_restored_filter_ignores_non_string(make_window, tmp_path):
+    paths = generate_images(tmp_path / "images", [1], 32)
+    built = make_window(seed={"label_filter": 3.5})
+    widget = built.labeling_widget.view
+    widget.import_image_folder(str(tmp_path / "images"), load=False)
+    widget.load_file(paths[1][0])
+
+    assert widget.label_filter_combobox.text_box.currentText() in ("3.5", "")

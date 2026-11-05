@@ -313,6 +313,9 @@ class LabelingWidget(LabelDialog):
         self.label_list = LabelListWidget()
         self.label_list.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
         self.last_open_dir = None
+        # The active label filter. The combo box is rebuilt (and cleared) on
+        # every image switch, so the widget cannot be the source of truth.
+        self._label_filter_value = ""
 
         self.flag_dock = self.flag_widget = None
         self.flag_dock = QtWidgets.QDockWidget(self.tr("Flags"), self)
@@ -2992,6 +2995,9 @@ class LabelingWidget(LabelDialog):
         self.settings = QtCore.QSettings("anylabeling", "anylabeling")
         self.recent_files = self.settings.value("recent_files", []) or []
         self.last_open_dir = self.settings.value("last_open_dir", None) or None
+        restored_filter = self.settings.value("label_filter", "")
+        if restored_filter and isinstance(restored_filter, str):
+            self._label_filter_value = restored_filter
 
         # Populate the File menu dynamically.
         self.update_file_menu()
@@ -3641,6 +3647,8 @@ class LabelingWidget(LabelDialog):
         self.compare_view_manager.reset()
         self.label_filter_combobox.text_box.clear()
         self.gid_filter_combobox.gid_box.clear()
+        self.update_combo_box(block_signal=True)
+        self.update_gid_box(block_signal=True)
         self._update_select_toggle_button_tooltip()
 
     def toggle_select_all(self):
@@ -3658,9 +3666,8 @@ class LabelingWidget(LabelDialog):
         self._update_select_toggle_button_tooltip()
 
     def _has_active_shape_filter(self):
-        current_label = self.label_filter_combobox.text_box.currentText()
         current_gid = self.gid_filter_combobox.gid_box.currentText()
-        return bool(current_label) or current_gid not in ["", "-1"]
+        return bool(self._label_filter_value) or current_gid not in ["", "-1"]
 
     def _update_select_toggle_button_tooltip(self):
         self.refresh_panel_controls()
@@ -4821,6 +4828,9 @@ class LabelingWidget(LabelDialog):
                 )
             self.label_filter_combobox.text_box.setCurrentIndex(index)
             del blocker
+        self._label_filter_value = (
+            self.label_filter_combobox.text_box.currentText()
+        )
 
     def set_gid_filter_value(self, gid, _checked=False, block_signal=False):
         index = self.gid_filter_combobox.gid_box.findText(str(gid))
@@ -5958,7 +5968,10 @@ class LabelingWidget(LabelDialog):
         )
 
     def update_combo_box(self, block_signal=False):
-        current_label = self.label_filter_combobox.text_box.currentText()
+        # The active filter lives on ``self._label_filter_value``: the combo
+        # box is cleared by ``reset_state`` on every image switch, so the
+        # widget itself cannot carry the value across images.
+        current_label = self._label_filter_value
 
         # Get the unique labels and add them to the Combobox.
         labels_list = []
@@ -5966,6 +5979,11 @@ class LabelingWidget(LabelDialog):
             label = item.shape().label
             labels_list.append(str(label))
         unique_labels_list = list(set(labels_list))
+
+        # Keep a filter whose label is absent from this image selectable, so
+        # the user sees an empty list instead of silently losing the filter.
+        if current_label and current_label not in unique_labels_list:
+            unique_labels_list.append(current_label)
 
         # Add a null row for showing all the labels
         unique_labels_list.append("")
@@ -6123,7 +6141,11 @@ class LabelingWidget(LabelDialog):
             self.actions.paste.setEnabled(len(self._copied_shapes) > 0)
 
     def text_selection_changed(self, index):
+        if index < 0:
+            # The combo box was cleared (image switch), not a user choice.
+            return
         label = self.label_filter_combobox.text_box.itemText(index)
+        self._label_filter_value = label
         self._sync_label_list_visibility(
             lambda item: label in ["", item.shape().label]
             and self.label_info.get(item.shape().label, {}).get(
@@ -7187,6 +7209,8 @@ class LabelingWidget(LabelDialog):
         self.settings.setValue("recent_files", self.recent_files)
         if self.last_open_dir:
             self.settings.setValue("last_open_dir", self.last_open_dir)
+        if self._label_filter_value:
+            self.settings.setValue("label_filter", self._label_filter_value)
 
         if hasattr(self, "navigator_dialog"):
             navigator_visible = self.navigator_dialog.isVisible()
