@@ -480,6 +480,58 @@ class AutoLabelingWidget(QWidget):
         self.update_shortcut_button_texts()
         self._queue_model_selection_scroll_area_height_update()
 
+        # Restore the previous session after the window is up, so a slow
+        # model load cannot delay the first paint.
+        QTimer.singleShot(0, self._restore_last_session)
+
+    def _restore_last_session(self):
+        """Reapply the model and parameters saved by the last session."""
+        try:
+            state = state_store.load_state()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"Could not restore auto-labeling state: {exc}")
+            return
+
+        params = state["params"]
+        for widget, value in (
+            (self.edit_conf, params["conf"]),
+            (self.edit_iou, params["iou"]),
+            (self.edit_min_area, params["min_area"]),
+        ):
+            widget.blockSignals(True)
+            widget.setValue(value)
+            widget.blockSignals(False)
+
+        last_model = state["last_model"]
+        if not last_model:
+            return
+
+        name = last_model["name"]
+        provider = last_model["provider"]
+        if name not in self.model_info:
+            QMessageBox.warning(
+                self,
+                self.tr("Model unavailable"),
+                self.tr(
+                    "The model you used last time is no longer available:"
+                    f"\n\n{name}\n\nPlease select a model manually."
+                ),
+            )
+            return
+
+        try:
+            self.on_model_selected(provider, name)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"Could not restore model {name}: {exc}")
+            QMessageBox.warning(
+                self,
+                self.tr("Model unavailable"),
+                self.tr(
+                    "Failed to load the model you used last time:"
+                    f"\n\n{name}\n\n{exc}"
+                ),
+            )
+
     def _split_label_and_shortcut(self, text):
         normalized = str(text).strip()
         if "(" in normalized and normalized.endswith(")"):
@@ -1213,6 +1265,17 @@ class AutoLabelingWidget(QWidget):
         except Exception as _:
             initial_min_area_value = 0.0
             self.edit_min_area.setValue(initial_min_area_value)
+
+        # A value the user set in a previous session outranks the model
+        # config's defaults, otherwise switching models would silently
+        # discard their tuning.
+        saved = state_store.load_state()["params"]
+        initial_conf_value = saved["conf"]
+        initial_iou_value = saved["iou"]
+        initial_min_area_value = saved["min_area"]
+        self.edit_conf.setValue(initial_conf_value)
+        self.edit_iou.setValue(initial_iou_value)
+        self.edit_min_area.setValue(initial_min_area_value)
 
         self.on_reset_tracker()
         self.on_iou_value_changed(initial_iou_value)

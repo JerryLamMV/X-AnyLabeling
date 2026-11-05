@@ -159,3 +159,114 @@ def test_slot_persists_changed_param(isolated, monkeypatch):
 
     al_module.AutoLabelingWidget.on_min_area_value_changed(harness, 777.0)
     assert state_store.load_state()["params"]["min_area"] == 777.0
+
+
+def test_restore_prefers_state_over_yaml_defaults(isolated):
+    """Saved params must win over the model config's defaults."""
+    state_store.save_state(
+        {
+            "version": 1,
+            "last_model": None,
+            "params": {"conf": 0.7, "iou": 0.8, "min_area": 1234.0},
+        }
+    )
+
+    state = state_store.load_state()
+
+    assert state["params"]["conf"] == 0.7
+    assert state["params"]["iou"] == 0.8
+    assert state["params"]["min_area"] == 1234.0
+
+
+def test_last_model_with_missing_name_is_dropped(isolated):
+    isolated.write_text(
+        json.dumps({"last_model": {"provider": "Custom"}}), encoding="utf-8"
+    )
+
+    assert state_store.load_state()["last_model"] is None
+
+
+def test_restore_applies_saved_values_to_widgets(isolated):
+    """_restore_last_session must push saved params into the spin boxes."""
+    from PyQt6.QtWidgets import QApplication
+
+    from anylabeling.views.labeling.widgets.auto_labeling import (
+        auto_labeling as al_module,
+    )
+
+    app = QApplication.instance() or QApplication([])
+    state_store.save_state(
+        {
+            "version": 1,
+            "last_model": None,
+            "params": {"conf": 0.42, "iou": 0.33, "min_area": 640.0},
+        }
+    )
+
+    class _Spin:
+        def __init__(self):
+            self.value = None
+            self.blocked = []
+
+        def blockSignals(self, flag):
+            self.blocked.append(flag)
+
+        def setValue(self, value):
+            self.value = value
+
+    class _Harness:
+        def __init__(self):
+            self.edit_conf = _Spin()
+            self.edit_iou = _Spin()
+            self.edit_min_area = _Spin()
+            self.model_info = {}
+
+        def tr(self, text):
+            return text
+
+    harness = _Harness()
+    al_module.AutoLabelingWidget._restore_last_session(harness)
+
+    assert harness.edit_conf.value == 0.42
+    assert harness.edit_iou.value == 0.33
+    assert harness.edit_min_area.value == 640.0
+    # Signals are blocked so restoring does not write back and loop.
+    assert harness.edit_conf.blocked == [True, False]
+
+
+def test_restore_warns_when_model_is_gone(isolated, monkeypatch):
+    """A vanished model must surface a dialog, not fail silently."""
+    from anylabeling.views.labeling.widgets.auto_labeling import (
+        auto_labeling as al_module,
+    )
+
+    state_store.update_last_model("Custom", "_custom_deleted_model")
+    seen = []
+
+    monkeypatch.setattr(
+        al_module.QMessageBox,
+        "warning",
+        lambda *args, **kwargs: seen.append(args),
+    )
+
+    class _Spin:
+        def blockSignals(self, flag):
+            pass
+
+        def setValue(self, value):
+            pass
+
+    class _Harness:
+        def __init__(self):
+            self.edit_conf = _Spin()
+            self.edit_iou = _Spin()
+            self.edit_min_area = _Spin()
+            self.model_info = {}   # the saved model is not registered
+
+        def tr(self, text):
+            return text
+
+    al_module.AutoLabelingWidget._restore_last_session(_Harness())
+
+    assert seen, "expected a warning dialog for the missing model"
+    assert "_custom_deleted_model" in str(seen[0])
