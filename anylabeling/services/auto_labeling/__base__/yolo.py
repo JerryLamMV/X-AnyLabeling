@@ -319,14 +319,20 @@ class YOLO(Model):
                 fy=ratio_height,
                 interpolation=cv2.INTER_LINEAR,
             )
-        # Transpose
-        input_img = input_img.transpose(2, 0, 1)
-        # Expand
-        input_img = input_img[np.newaxis, :, :, :].astype(np.float32)
-        # Contiguous
-        input_img = np.ascontiguousarray(input_img)
-        # Norm
-        blob = input_img / 255.0
+        # Scale to [0, 1] while converting to float32 in a single pass.
+        # Doing the transpose and normalisation in one write avoids the
+        # extra uint8->float32 copy, the separate normalisation copy and
+        # the contiguous copy that numpy would otherwise allocate.
+        blob = np.empty(
+            (1, 3, input_img.shape[0], input_img.shape[1]),
+            dtype=np.float32,
+        )
+        np.multiply(
+            input_img.transpose(2, 0, 1),
+            1.0 / 255.0,
+            out=blob[0],
+            dtype=np.float32,
+        )
         return blob
 
     def postprocess(self, preds):
