@@ -587,6 +587,9 @@ class YOLO(Model):
             blob = self.preprocess(image, upsample_mode="letterbox")
         outputs = self.inference(blob)
         boxes, class_ids, scores, masks, keypoints = self.postprocess(outputs)
+        boxes, class_ids, scores, masks, keypoints = self._filter_by_area(
+            boxes, class_ids, scores, masks, keypoints
+        )
 
         points = [[] for _ in range(len(boxes))]
         if self.task == "seg" and masks is not None:

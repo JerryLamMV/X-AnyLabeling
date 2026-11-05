@@ -135,3 +135,21 @@ def test_reads_min_area_from_config():
     """Pin the config key name YOLO.__init__ must read."""
     fake = {"min_area": 42.5}
     assert fake.get("min_area", 0) == 42.5
+
+
+def test_predict_shapes_filters_before_tracker():
+    """Predict_shapes must filter between postprocess and tracking.
+
+    Asserted against the source order rather than a live instance: YOLO
+    is a QObject and cannot be built without an ONNX session, but the
+    ordering guarantee is what the spec requires, and source order is
+    exactly that guarantee.
+    """
+    import inspect
+
+    source = inspect.getsource(yolo_module.YOLO.predict_shapes)
+    postprocess_at = source.index("self.postprocess(outputs)")
+    filter_at = source.index("self._filter_by_area(")
+    tracker_at = source.index("self.tracker.update(")
+
+    assert postprocess_at < filter_at < tracker_at
