@@ -1,10 +1,48 @@
 import os
 import logging
+import tempfile
 from typing import Literal, Optional
 
 logger = logging.getLogger(__name__)
 
 DeviceType = Literal["CPU", "GPU", "AUTO"]
+
+_PROBE_MODEL_PATH = None
+
+
+def _provider_probe_model() -> str:
+    """Return the path of a minimal ONNX model used to probe providers.
+
+    The graph is a single ``Identity`` on a 1-element tensor, so building
+    it costs microseconds while still forcing onnxruntime to fully load
+    the execution provider libraries.
+    """
+    global _PROBE_MODEL_PATH
+    if _PROBE_MODEL_PATH and os.path.isfile(_PROBE_MODEL_PATH):
+        return _PROBE_MODEL_PATH
+
+    import onnx
+    from onnx import TensorProto, helper
+
+    tensor = helper.make_tensor_value_info(
+        "input", TensorProto.FLOAT, [1]
+    )
+    output = helper.make_tensor_value_info(
+        "output", TensorProto.FLOAT, [1]
+    )
+    node = helper.make_node("Identity", ["input"], ["output"])
+    graph = helper.make_graph([node], "provider_probe", [tensor], [output])
+    model = helper.make_model(
+        graph, opset_imports=[helper.make_opsetid("", 13)]
+    )
+    model.ir_version = 9
+
+    path = os.path.join(
+        tempfile.gettempdir(), "xanylabeling_provider_probe.onnx"
+    )
+    onnx.save(model, path)
+    _PROBE_MODEL_PATH = path
+    return path
 
 
 class DeviceManager:
@@ -22,6 +60,7 @@ class DeviceManager:
         self._initialized = True
         self._preferred_device = None
         self._available_providers = None
+        self._cuda_probe_result = None
 
     def get_device(self) -> str:
         if self._preferred_device:
@@ -60,16 +99,64 @@ class DeviceManager:
         return "CPU"
 
     def _is_gpu_available(self) -> bool:
-        if self._available_providers is None:
-            try:
-                import onnxruntime as ort
+        """Return whether CUDA inference can actually run.
 
-                self._available_providers = ort.get_available_providers()
-            except Exception as e:
-                logger.debug(f"Failed to get ONNX providers: {e}")
-                self._available_providers = []
+        ``onnxruntime.get_available_providers()`` only reflects compile
+        time registration: a build may list ``CUDAExecutionProvider``
+        while the provider library fails to load at runtime (a missing
+        ``cublasLt``/``cudnn`` DLL is the common cause).  Requesting GPU
+        then silently degrades to CPU.  To avoid that, probe by really
+        creating a session with the CUDA provider and checking which
+        providers end up active.
+        """
+        if self._cuda_probe_result is None:
+            self._cuda_probe_result = self._probe_cuda_provider()
 
-        return "CUDAExecutionProvider" in self._available_providers
+        return self._cuda_probe_result
+
+    def _probe_cuda_provider(self) -> bool:
+        try:
+            import onnxruntime as ort
+        except Exception as e:
+            logger.debug(f"Failed to import onnxruntime: {e}")
+            return False
+
+        try:
+            available = ort.get_available_providers()
+        except Exception as e:
+            logger.debug(f"Failed to get ONNX providers: {e}")
+            return False
+
+        self._available_providers = available
+        if "CUDAExecutionProvider" not in available:
+            return False
+
+        # Cheapest possible graph: a single Identity node on a tiny
+        # tensor.  Loading this proves the provider DLLs resolve.
+        try:
+            session = ort.InferenceSession(
+                _provider_probe_model(),
+                providers=[
+                    "CUDAExecutionProvider",
+                    "CPUExecutionProvider",
+                ],
+            )
+        except Exception as e:
+            logger.warning(
+                "CUDA execution provider is listed by onnxruntime but "
+                f"cannot be loaded ({e}). Falling back to CPU."
+            )
+            return False
+
+        if "CUDAExecutionProvider" not in session.get_providers():
+            logger.warning(
+                "CUDA execution provider failed to initialise; "
+                "inference will run on CPU. Check that your CUDA/cuDNN "
+                "versions match this onnxruntime build."
+            )
+            return False
+
+        return True
 
     def _load_from_config(self) -> Optional[str]:
         try:
@@ -99,6 +186,7 @@ class DeviceManager:
 
     def reset_device_preference(self):
         self._preferred_device = None
+        self._cuda_probe_result = None
         logger.info("Device preference reset to auto")
 
     def get_available_devices(self) -> list:
