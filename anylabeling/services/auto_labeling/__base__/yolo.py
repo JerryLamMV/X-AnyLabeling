@@ -114,6 +114,7 @@ class YOLO(Model):
         self.iou_thres = self.config.get("iou_threshold", 0.45)
         self.conf_thres = self.config.get("conf_threshold", 0.25)
         self.max_det = self.config.get("max_det", 300)
+        self.min_area = self.config.get("min_area", 0)
         self.filter_classes = self.config.get("filter_classes", None)
         self.nc = len(self.classes)
         self.input_shape = (self.input_height, self.input_width)
@@ -259,6 +260,13 @@ class YOLO(Model):
         if value > 0:
             self.iou_thres = value
 
+    def set_auto_labeling_min_area(self, value):
+        """Set the minimum object area in pixels squared (0 disables)."""
+        min_area = float(value)
+        if min_area < 0:
+            min_area = 0.0
+        self.min_area = min_area
+
     def set_auto_labeling_preserve_existing_annotations_state(self, state):
         """Toggle the preservation of existing annotations based on the checkbox state."""
         self.replace = not state
@@ -334,6 +342,47 @@ class YOLO(Model):
             dtype=np.float32,
         )
         return blob
+
+    def _filter_by_area(
+        self, boxes, class_ids, scores, masks, keypoints
+    ):
+        """Drop detections whose area is below ``self.min_area``.
+
+        Works on boxes already scaled to the source image, so the
+        threshold is in pixels squared of the original image. Filtering
+        happens before the tracker runs, keeping track IDs free of
+        discarded objects.
+        """
+        min_area = getattr(self, "min_area", 0) or 0
+        if min_area <= 0 or len(boxes) == 0:
+            return boxes, class_ids, scores, masks, keypoints
+
+        if self.task == "obb":
+            # bbox is [cx, cy, w, h, angle]
+            areas = boxes[:, 2] * boxes[:, 3]
+        else:
+            areas = (boxes[:, 2] - boxes[:, 0]) * (
+                boxes[:, 3] - boxes[:, 1]
+            )
+
+        keep = areas >= min_area
+        if keep.all():
+            return boxes, class_ids, scores, masks, keypoints
+
+        def _sub(value):
+            if value is None:
+                return None
+            if isinstance(value, (list, tuple)):
+                return [item for item, ok in zip(value, keep) if ok]
+            return value[keep]
+
+        return (
+            _sub(boxes),
+            _sub(class_ids),
+            _sub(scores),
+            _sub(masks),
+            _sub(keypoints),
+        )
 
     def postprocess(self, preds):
         if self.model_type in [
