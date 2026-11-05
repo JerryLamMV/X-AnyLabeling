@@ -12,5 +12,13 @@ class GenericWorker(QObject):
 
     @pyqtSlot()
     def run(self):
-        self.func(*self.args, **self.kwargs)
-        self.finished.emit()
+        args, kwargs = self.args, self.kwargs
+        try:
+            self.func(*args, **kwargs)
+        finally:
+            # Drop the arguments before signalling completion. Predictions
+            # pass the full frame, so a worker that keeps its args alive
+            # holds that image until the worker itself is destroyed.
+            self.args = ()
+            self.kwargs = {}
+            self.finished.emit()

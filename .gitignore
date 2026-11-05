@@ -186,3 +186,6 @@ pnnx*
 
 # calibration image
 calibration_*.npy
+
+# Local debugging instrumentation
+.debug/

@@ -7,7 +7,14 @@ from urllib.parse import urlparse
 import importlib.resources as pkg_resources
 from threading import Lock, Event
 
-from PyQt6.QtCore import QObject, QThread, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import (
+    QMetaObject,
+    QObject,
+    QThread,
+    Qt,
+    pyqtSignal,
+    pyqtSlot,
+)
 
 import anylabeling.configs as auto_labeling_configs
 from anylabeling.services.auto_labeling.worker import GenericWorker
@@ -458,6 +465,7 @@ class ModelManager(QObject):
         self.model_execution_thread = None
         self.model_execution_thread_lock = Lock()
         self.model_execution_worker = None
+        self._prediction_busy = False
         self._cancel_event = Event()
 
         self.load_model_configs()
@@ -1062,6 +1070,7 @@ class ModelManager(QObject):
 
     def unload_model(self):
         """Unload model"""
+        self._stop_execution_thread()
         if self.loaded_model_config is not None:
             self.loaded_model_config["model"].unload()
             self.loaded_model_config = None
@@ -1151,15 +1160,7 @@ class ModelManager(QObject):
         self.prediction_started.emit()
 
         with self.model_execution_thread_lock:
-            try:
-                execution_running = (
-                    self.model_execution_thread is not None
-                    and self.model_execution_thread.isRunning()
-                )
-            except RuntimeError:
-                self.model_execution_thread = None
-                self.model_execution_worker = None
-                execution_running = False
+            execution_running = self._prediction_busy
 
             if execution_running:
                 self.new_model_status.emit(
@@ -1171,55 +1172,105 @@ class ModelManager(QObject):
                 self.prediction_finished.emit()
                 return
 
-            self.model_execution_thread = QThread()
-            if text_prompt is not None:
-                self.model_execution_worker = GenericWorker(
-                    self.predict_shapes,
-                    image,
-                    filename,
-                    text_prompt=text_prompt,
-                )
-            elif run_tracker is True:
-                self.model_execution_worker = GenericWorker(
-                    self.predict_shapes,
-                    image,
-                    filename,
-                    run_tracker=run_tracker,
-                )
-            elif existing_shapes is not None:
-                self.model_execution_worker = GenericWorker(
-                    self.predict_shapes,
-                    image,
-                    filename,
-                    existing_shapes=existing_shapes,
-                )
-            else:
-                self.model_execution_worker = GenericWorker(
-                    self.predict_shapes, image, filename
-                )
-            self.model_execution_worker.finished.connect(
-                self.model_execution_thread.quit
+            self._ensure_execution_thread()
+            worker = self._build_prediction_worker(
+                image,
+                filename,
+                text_prompt=text_prompt,
+                run_tracker=run_tracker,
+                existing_shapes=existing_shapes,
             )
-            self.model_execution_thread.finished.connect(
-                self.on_model_execution_finished
+            worker.moveToThread(self.model_execution_thread)
+            worker.finished.connect(self._on_prediction_worker_finished)
+            worker.finished.connect(worker.deleteLater)
+            self._prediction_busy = True
+            self.model_execution_worker = worker
+            # Queue run() into the worker's own thread. A plain call here
+            # would execute the prediction on the GUI thread.
+            QMetaObject.invokeMethod(
+                worker, "run", Qt.ConnectionType.QueuedConnection
             )
-            self.model_execution_thread.finished.connect(
-                self.model_execution_thread.deleteLater
+
+    def _ensure_execution_thread(self):
+        """Create the long-lived inference thread on first use.
+
+        ONNX Runtime's CUDA provider initialises per-thread GPU state
+        (~1 GB for a 1536x1536 model). Spinning up a fresh QThread for
+        every prediction leaked that state: each run added about 1 GB of
+        VRAM that was never reclaimed until the process exited. Keeping
+        one thread alive for the model's lifetime means the provider
+        initialises once and reuses its arena.
+        """
+        if getattr(self, "model_execution_thread", None) is not None:
+            try:
+                if self.model_execution_thread.isRunning():
+                    return
+            except RuntimeError:
+                pass
+
+        self.model_execution_thread = QThread()
+        self.model_execution_thread.start()
+
+    def _build_prediction_worker(
+        self,
+        image,
+        filename,
+        text_prompt=None,
+        run_tracker=False,
+        existing_shapes=None,
+    ):
+        """Build the worker that runs one prediction."""
+        if text_prompt is not None:
+            worker = GenericWorker(
+                self.predict_shapes,
+                image,
+                filename,
+                text_prompt=text_prompt,
             )
-            self.model_execution_worker.moveToThread(
-                self.model_execution_thread
+        elif run_tracker is True:
+            worker = GenericWorker(
+                self.predict_shapes,
+                image,
+                filename,
+                run_tracker=run_tracker,
             )
-            self.model_execution_thread.started.connect(
-                self.model_execution_worker.run
+        elif existing_shapes is not None:
+            worker = GenericWorker(
+                self.predict_shapes,
+                image,
+                filename,
+                existing_shapes=existing_shapes,
             )
-            self.model_execution_thread.start()
+        else:
+            worker = GenericWorker(self.predict_shapes, image, filename)
+        worker.finished.connect(worker.deleteLater)
+        return worker
 
     @pyqtSlot()
-    def on_model_execution_finished(self):
-        """Clear finished model execution thread references."""
+    def _on_prediction_worker_finished(self):
+        """Release the busy flag once the prediction worker is done."""
         with self.model_execution_thread_lock:
-            self.model_execution_thread = None
+            self._prediction_busy = False
             self.model_execution_worker = None
+        self.prediction_finished.emit()
+
+    def _stop_execution_thread(self):
+        """Shut the long-lived inference thread down.
+
+        Called when the model is unloaded: the thread only exists to keep
+        the ONNX Runtime provider's per-thread GPU state alive, so it
+        should not outlive the model.
+        """
+        thread = getattr(self, "model_execution_thread", None)
+        self.model_execution_thread = None
+        if thread is None:
+            return
+        try:
+            thread.quit()
+            thread.wait(5000)
+            thread.deleteLater()
+        except RuntimeError:
+            pass
 
     def on_next_files_changed(self, next_files):
         """Run prediction on next files in advance to save inference time later"""
