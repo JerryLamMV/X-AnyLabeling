@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
 
 from anylabeling.services.auto_labeling.model_manager import ModelManager
 from anylabeling.services.auto_labeling.types import AutoLabelingMode
+from anylabeling.services.auto_labeling import state_store
 from anylabeling.services.auto_labeling import (
     _AUTO_LABELING_IOU_MODELS,
     _AUTO_LABELING_CONF_MODELS,
@@ -886,6 +887,8 @@ class AutoLabelingWidget(QWidget):
             self.new_model_selected.emit(
                 self.model_info[model_name]["config_path"]
             )
+        # Remember the choice so the next launch can restore it.
+        state_store.update_last_model(provider, model_name)
 
     def populate_upn_combobox(self):
         """Populate UPN combobox with available modes"""
@@ -1368,14 +1371,17 @@ class AutoLabelingWidget(QWidget):
     def on_conf_value_changed(self, value):
         """Handle conf value changed"""
         self.model_manager.set_auto_labeling_conf(value)
+        state_store.update_params(conf=value)
 
     def on_iou_value_changed(self, value):
         """Handle iou value changed"""
         self.model_manager.set_auto_labeling_iou(value)
+        state_store.update_params(iou=value)
 
     def on_min_area_value_changed(self, value):
         """Handle min area value changed"""
         self.model_manager.set_auto_labeling_min_area(value)
+        state_store.update_params(min_area=value)
 
     def _on_toggle_preserve_existing_annotations_toggled(self, checked):
         """Handle toggle button state change - update UI and notify backend"""

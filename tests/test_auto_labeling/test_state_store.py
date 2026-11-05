@@ -125,3 +125,37 @@ def test_unwritable_directory_returns_false(tmp_path, monkeypatch):
     monkeypatch.setattr(state_store.os, "makedirs", deny)
 
     assert state_store.save_state({"version": 1}) is False
+
+
+def test_slot_persists_changed_param(isolated, monkeypatch):
+    """Changing a spin box must persist that parameter."""
+    from anylabeling.views.labeling.widgets.auto_labeling import (
+        auto_labeling as al_module,
+    )
+
+    pushed = []
+
+    class _ManagerStub:
+        def set_auto_labeling_conf(self, value):
+            pushed.append(("conf", value))
+
+        def set_auto_labeling_iou(self, value):
+            pushed.append(("iou", value))
+
+        def set_auto_labeling_min_area(self, value):
+            pushed.append(("min_area", value))
+
+    class _Harness:
+        model_manager = _ManagerStub()
+
+    harness = _Harness()
+
+    al_module.AutoLabelingWidget.on_conf_value_changed(harness, 0.55)
+    assert pushed[-1] == ("conf", 0.55)
+    assert state_store.load_state()["params"]["conf"] == 0.55
+
+    al_module.AutoLabelingWidget.on_iou_value_changed(harness, 0.65)
+    assert state_store.load_state()["params"]["iou"] == 0.65
+
+    al_module.AutoLabelingWidget.on_min_area_value_changed(harness, 777.0)
+    assert state_store.load_state()["params"]["min_area"] == 777.0
