@@ -89,6 +89,7 @@ For example, looking at the implementation of the [YOLO](../../anylabeling/servi
 |-----------------|-------------------------------|
 | `filter_classes`| Specify classes used during inference. |
 | `agnostic`      | Use class-agnostic NMS.      |
+| `min_area`      | Discard detections smaller than this area in pixels squared. Defaults to `0`, which disables filtering. Can also be adjusted at runtime from the **Min Area** input in the auto-labeling panel. |
 
 Here's a typical example:
 
