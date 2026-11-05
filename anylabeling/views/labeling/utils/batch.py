@@ -1,4 +1,3 @@
-import base64
 import json
 import os.path as osp
 from PIL import Image
@@ -455,13 +454,6 @@ def save_auto_labeling_result(self, image_file, auto_labeling_result):
                     data["checked"] = False
                 data[IMAGE_TAGS_FIELD] = tags
         else:
-            if self._config["store_data"]:
-                with open(image_file, "rb") as f:
-                    image_data = f.read()
-                image_data = base64.b64encode(image_data).decode("utf-8")
-            else:
-                image_data = None
-
             image_path = osp.basename(image_file)
             image_width, image_height = get_image_size(image_file)
 
@@ -471,7 +463,6 @@ def save_auto_labeling_result(self, image_file, auto_labeling_result):
                 "checked": False,
                 "shapes": new_shapes,
                 "imagePath": image_path,
-                "imageData": image_data,
                 "imageHeight": image_height,
                 "imageWidth": image_width,
                 "description": new_description,

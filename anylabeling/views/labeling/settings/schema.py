@@ -419,7 +419,6 @@ EXCLUDED_KEYS = frozenset(
         "language",
         "theme",
         "auto_save",
-        "store_data",
         "keep_prev",
         "keep_prev_scale",
         "keep_prev_brightness",

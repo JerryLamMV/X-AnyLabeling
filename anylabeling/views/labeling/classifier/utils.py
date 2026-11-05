@@ -2,7 +2,6 @@ import os
 import json
 import shutil
 import re
-import base64
 from collections import deque
 from typing import List, Dict
 
@@ -451,19 +450,10 @@ class ClassificationBatch(MultiTaskBatch):
                     image = QImage(path)
                     if image.isNull():
                         raise ValueError("Cannot read image")
-                    image_data = None
-                    if self.owner.label_widget._config.get(
-                        "store_data", False
-                    ):
-                        with open(path, "rb") as stream:
-                            image_data = base64.b64encode(
-                                stream.read()
-                            ).decode("ascii")
                     data = create_xlabel_template(
                         image_path=os.path.relpath(
                             path, os.path.dirname(label_path)
                         ),
-                        image_data=image_data,
                         image_height=image.height(),
                         image_width=image.width(),
                     )

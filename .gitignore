@@ -114,6 +114,7 @@ celerybeat.pid
 # Environments
 .env
 .venv
+.venv-*/
 .idea
 env/
 venv/
@@ -121,6 +122,9 @@ ENV/
 env.bak/
 venv.bak/
 venv-*/
+
+# Code graph index
+.codegraph/
 
 # Spyder project settings
 .spyderproject

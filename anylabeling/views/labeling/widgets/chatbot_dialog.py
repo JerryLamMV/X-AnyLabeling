@@ -2087,7 +2087,6 @@ class ChatbotDialog(QDialog):
                             "flags": {},
                             "shapes": [],
                             "imagePath": image_filename,
-                            "imageData": None,
                             "imageHeight": height,
                             "imageWidth": width,
                             "chat_history": chat_history,

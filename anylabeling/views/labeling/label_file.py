@@ -39,23 +39,6 @@ class LabelFile:
         self.filename = filename
 
     @staticmethod
-    def _check_image_height_and_width(image_data, image_height, image_width):
-        actual_width, actual_height = utils.get_pil_img_dim(image_data)
-        if image_height is not None and actual_height != image_height:
-            logger.error(
-                "image_height does not match with image_data or image_path, "
-                "so getting image_height from actual image."
-            )
-            image_height = actual_height
-        if image_width is not None and actual_width != image_width:
-            logger.error(
-                "image_width does not match with image_data or image_path, "
-                "so getting image_width from actual image."
-            )
-            image_width = actual_width
-        return image_height, image_width
-
-    @staticmethod
     def is_label_file(filename):
         return osp.splitext(filename)[1].lower() == LabelFile.suffix
 
@@ -110,8 +93,11 @@ class LabelFile:
                         )
                         if osp.isfile(local_image_path):
                             image_path = local_image_path
-            if data["imageData"] is not None:
-                image_data = base64.b64decode(data["imageData"])
+            # Older label files may still embed base64 image data; keep
+            # readable for backwards compatibility.
+            embedded_image_data = data.get("imageData")
+            if embedded_image_data is not None:
+                image_data = base64.b64decode(embedded_image_data)
             else:
                 # relative path from label file to relative path from cwd
                 image_data = self.load_image_file(image_path)
@@ -165,16 +151,9 @@ class LabelFile:
         image_path=None,
         image_height=None,
         image_width=None,
-        image_data=None,
         other_data=None,
         flags=None,
     ):
-        if image_data is not None:
-            image_height, image_width = self._check_image_height_and_width(
-                image_data, image_height, image_width
-            )
-            image_data = base64.b64encode(image_data).decode("utf-8")
-
         if other_data is None:
             other_data = {}
         if flags is None:
@@ -200,7 +179,6 @@ class LabelFile:
             checked=checked,
             shapes=shapes,
             image_path=image_path,
-            image_data=image_data,
             image_height=image_height,
             image_width=image_width,
         )

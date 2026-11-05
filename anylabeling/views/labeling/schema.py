@@ -22,7 +22,6 @@ def create_xlabel_template(
     checked: Union[bool, str] = False,
     shapes: Optional[List[Dict[str, Any]]] = None,
     image_path: str = "",
-    image_data: Optional[str] = None,
     image_height: int = -1,
     image_width: int = -1,
 ) -> Dict[str, Any]:
@@ -32,7 +31,6 @@ def create_xlabel_template(
         "checked": checked,
         "shapes": shapes if shapes is not None else [],
         "imagePath": image_path,
-        "imageData": image_data,
         "imageHeight": image_height,
         "imageWidth": image_width,
     }

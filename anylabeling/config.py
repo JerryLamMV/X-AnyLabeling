@@ -14,7 +14,7 @@ _LEGACY_KEY_MAP = {
     "epsilon": "canvas.epsilon",
     "show_cross_line": "canvas.crosshair.show",
 }
-_LEGACY_DROP_KEYS = {"ui"}
+_LEGACY_DROP_KEYS = {"ui", "store_data"}
 
 
 def set_work_directory(directory: str) -> None:

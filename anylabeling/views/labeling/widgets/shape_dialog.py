@@ -579,7 +579,6 @@ class ShapeModifyDialog(QDialog):
                     "flags": {},
                     "shapes": [],
                     "imagePath": filename,
-                    "imageData": None,
                     "imageHeight": image_height,
                     "imageWidth": image_width,
                 }

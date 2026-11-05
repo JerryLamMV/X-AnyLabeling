@@ -1,21 +1,14 @@
-import base64
-import io
 import json
 import os
 import tempfile
 import unittest
 from unittest import mock
 
-from PIL import Image
-
 from anylabeling.views.labeling import label_file
 
 
 class TestLabelFileSave(unittest.TestCase):
-    def test_image_dimensions_are_read_without_pixel_conversion(self):
-        image_buffer = io.BytesIO()
-        Image.new("RGB", (2, 3), "white").save(image_buffer, format="PNG")
-
+    def test_saved_file_does_not_embed_image_data(self):
         with tempfile.TemporaryDirectory() as directory:
             filename = os.path.join(directory, "annotation.json")
             label = label_file.LabelFile()
@@ -30,16 +23,13 @@ class TestLabelFileSave(unittest.TestCase):
                     image_path="image.png",
                     image_height=1,
                     image_width=1,
-                    image_data=image_buffer.getvalue(),
                 )
 
             with open(filename, "r", encoding="utf-8") as label_stream:
                 data = json.load(label_stream)
-            self.assertEqual(data["imageHeight"], 3)
-            self.assertEqual(data["imageWidth"], 2)
-            self.assertEqual(
-                base64.b64decode(data["imageData"]), image_buffer.getvalue()
-            )
+            self.assertNotIn("imageData", data)
+            self.assertEqual(data["imageHeight"], 1)
+            self.assertEqual(data["imageWidth"], 1)
 
     def test_failed_save_preserves_existing_file(self):
         with tempfile.TemporaryDirectory() as directory:

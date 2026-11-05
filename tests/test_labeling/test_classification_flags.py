@@ -135,7 +135,7 @@ class ClassificationFlagsTest(unittest.TestCase):
             label_path = os.path.join(output_dir, "image.json")
             Image.new("RGB", (8, 6)).save(image_path)
             widget = SimpleNamespace(
-                output_dir=output_dir, _config={"store_data": False}
+                output_dir=output_dir, _config={}
             )
 
             save_auto_labeling_result(

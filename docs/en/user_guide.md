@@ -8,7 +8,6 @@ This guide provides comprehensive instructions for using X-AnyLabeling, covering
       * [1.2 Deleting Data](#12-deleting-data)
       * [1.3 Switching Images](#13-switching-images)
       * [1.4 Saving Label Data](#14-saving-label-data)
-      * [1.5 Embedding Image Data](#15-embedding-image-data)
    * [2. Editing](#2-editing)
       * [2.1 Creating Shapes](#21-creating-shapes)
       * [2.2 Editing Shapes](#22-editing-shapes)
@@ -175,7 +174,6 @@ Label files are saved in `*.json` format in the same directory as the images by 
     // ... more items
   },
   "imagePath": "${filename}", // Relative path to the image file
-  "imageData": null,         // Base64 encoded image data (if enabled, see 1.5)
   "imageHeight": -1,         // Image height in pixels
   "imageWidth": -1           // Image width in pixels
 }
@@ -186,9 +184,8 @@ Label files are saved in `*.json` format in the same directory as the images by 
 
 Relation annotations also store a top-level `relations` list and endpoint shapes' `shape_id` values. See [2.8 Editing Relations](#28-editing-relations).
 
-### 1.5 Embedding Image Data
-
-To embed the image data (encoded in `base64` by default) directly into the `.json` label file, enable the `Save Image Data` option under the `File` menu. This increases the JSON file size but makes it self-contained.
+> [!NOTE]
+> Image data is never embedded in the label file. The JSON only records a relative `imagePath`, so keep the image next to the label file (or keep the relative layout unchanged) to reopen annotations. Label files written by older versions that still contain an `imageData` field remain readable.
 
 ## 2. Editing
 

@@ -5,7 +5,6 @@ model_hub: github  # github, modelscope
 device: null  # CPU, GPU
 auto_save: true
 display_label_popup: true
-store_data: false
 keep_prev: false
 keep_prev_scale: false
 keep_prev_brightness: false

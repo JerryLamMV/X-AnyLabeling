@@ -100,7 +100,6 @@ class ImageTagsTest(unittest.TestCase):
                 image_path="image.png",
                 image_height=6,
                 image_width=8,
-                image_data=None,
                 other_data={"tags": [], "custom": "keep"},
                 flags={"reviewed": False},
             )
@@ -207,7 +206,7 @@ class ImageTagsLabelingWidgetTest(unittest.TestCase):
             with open(label_path, "w", encoding="utf-8") as stream:
                 json.dump(data, stream)
             widget = SimpleNamespace(
-                output_dir=None, _config={"store_data": False}
+                output_dir=None, _config={}
             )
 
             save_auto_labeling_result(
@@ -245,7 +244,7 @@ class ImageTagsLabelingWidgetTest(unittest.TestCase):
             with open(label_path, "w", encoding="utf-8") as stream:
                 json.dump(data, stream)
             widget = SimpleNamespace(
-                output_dir=None, _config={"store_data": False}
+                output_dir=None, _config={}
             )
 
             save_auto_labeling_result(

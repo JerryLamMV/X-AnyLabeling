@@ -63,7 +63,7 @@ xanylabeling --help
 ```bash
 usage: xanylabeling [-h] [--reset-config] [--logger-level {debug,info,warning,fatal,error}] [--no-auto-update-check] [--qt-platform QT_PLATFORM]
                     [--qt-image-allocation-limit QT_IMAGE_ALLOCATION_LIMIT] [--filename [FILENAME]] [--output OUTPUT]
-                    [--config CONFIG] [--nodata] [--autosave] [--nosortlabels] [--flags FLAGS] [--labelflags LABEL_FLAGS] [--labels LABELS] [--validatelabel {exact}] [--keep-prev]
+                    [--config CONFIG] [--autosave] [--nosortlabels] [--flags FLAGS] [--labelflags LABEL_FLAGS] [--labels LABELS] [--validatelabel {exact}] [--keep-prev]
                     {help,checks,version,config,convert} ...
 
 positional arguments:
@@ -91,7 +91,6 @@ options:
   --output OUTPUT, -O OUTPUT, -o OUTPUT
                         output file or directory (if it ends with .json it is recognized as file, else as directory)
   --config CONFIG       config file or yaml-format string (default: /home/cvhub/.xanylabelingrc)
-  --nodata              stop storing image data to JSON file
   --autosave            auto save
   --nosortlabels        stop sorting labels
   --flags FLAGS         comma separated list of flags OR file containing flags

@@ -824,15 +824,6 @@ class LabelingWidget(LabelDialog):
             checked=self._config["auto_save"],
         )
 
-        save_with_image_data = action(
-            text=self.tr("Save With Image Data"),
-            slot=lambda x: self._config.update({"store_data": x}),
-            icon=None,
-            tip=self.tr("Save image data in label file"),
-            checkable=True,
-            checked=self._config["store_data"],
-        )
-
         close = action(
             self.tr("Close"),
             self.close_file,
@@ -1974,7 +1965,6 @@ class LabelingWidget(LabelDialog):
         # Store actions for further handling.
         self.actions = utils.Struct(
             save_auto=save_auto,
-            save_with_image_data=save_with_image_data,
             change_output_dir=change_output_dir,
             save=save,
             save_as=save_as,
@@ -2269,7 +2259,6 @@ class LabelingWidget(LabelDialog):
                 save,
                 save_as,
                 save_auto,
-                save_with_image_data,
                 change_output_dir,
                 close,
                 delete_file,
@@ -5510,16 +5499,12 @@ class LabelingWidget(LabelDialog):
         self.other_data[CHECKED_FIELD] = self._annotation_checked()
         try:
             image_path = osp.relpath(self.image_path, osp.dirname(filename))
-            image_data = (
-                self.image_data if self._config["store_data"] else None
-            )
             if osp.dirname(filename) and not osp.exists(osp.dirname(filename)):
                 os.makedirs(osp.dirname(filename))
             label_file.save(
                 filename=filename,
                 shapes=shapes,
                 image_path=image_path,
-                image_data=image_data,
                 image_height=self.image.height(),
                 image_width=self.image.width(),
                 other_data=self._relation_data_for_shapes(shapes),
@@ -6046,9 +6031,6 @@ class LabelingWidget(LabelDialog):
         self.other_data[CHECKED_FIELD] = self._annotation_checked()
         try:
             image_path = osp.relpath(self.image_path, osp.dirname(filename))
-            image_data = (
-                self.image_data if self._config["store_data"] else None
-            )
             if osp.dirname(filename) and not osp.exists(osp.dirname(filename)):
                 os.makedirs(osp.dirname(filename))
 
@@ -6056,7 +6038,6 @@ class LabelingWidget(LabelDialog):
                 filename=filename,
                 shapes=shapes,
                 image_path=image_path,
-                image_data=image_data,
                 image_height=self.image.height(),
                 image_width=self.image.width(),
                 other_data=self._relation_data_for_shapes(shapes),

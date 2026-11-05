@@ -199,7 +199,7 @@ def test_classification_batch_parallel_and_preserves_annotations(tmp_path):
     owner.labels = ["cat", "dog"]
     owner.is_multiclass = True
     owner.label_widget = SimpleNamespace(
-        filename=paths[0], output_dir=None, _config={"store_data": False}
+        filename=paths[0], output_dir=None, _config={}
     )
     owner.checkbox_group = SimpleNamespace(set_flags=Mock())
     owner.save_current_flags = Mock()
