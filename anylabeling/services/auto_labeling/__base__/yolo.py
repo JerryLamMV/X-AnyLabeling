@@ -45,6 +45,8 @@ class YOLO(Model):
             "edit_conf",
             "input_iou",
             "edit_iou",
+            "input_min_area",
+            "edit_min_area",
             "toggle_preserve_existing_annotations",
             "button_classes_filter",
             "button_reset_tracker",

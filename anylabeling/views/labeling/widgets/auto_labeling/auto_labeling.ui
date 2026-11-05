@@ -339,6 +339,35 @@
       </widget>
      </item>
      <item>
+      <widget class="QLabel" name="input_min_area">
+       <property name="text">
+        <string>Min Area</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QDoubleSpinBox" name="edit_min_area">
+       <property name="decimals">
+        <number>1</number>
+       </property>
+       <property name="minimum">
+        <double>0.000000000000000</double>
+       </property>
+       <property name="maximum">
+        <double>100000000.000000000000000</double>
+       </property>
+       <property name="singleStep">
+        <double>100.000000000000000</double>
+       </property>
+       <property name="suffix">
+        <string> px²</string>
+       </property>
+       <property name="toolTip">
+        <string>Discard detections smaller than this area (pixels squared). Set to 0 to disable filtering.</string>
+       </property>
+      </widget>
+     </item>
+     <item>
       <widget class="QPushButton" name="button_add_point">
        <property name="text">
         <string>Point (q)</string>

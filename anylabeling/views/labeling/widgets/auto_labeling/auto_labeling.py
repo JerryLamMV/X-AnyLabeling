@@ -104,6 +104,8 @@ class AutoLabelingWidget(QWidget):
         "edit_conf",
         "input_iou",
         "edit_iou",
+        "input_min_area",
+        "edit_min_area",
         "output_label",
         "output_select_combobox",
         "toggle_preserve_existing_annotations",
@@ -298,6 +300,21 @@ class AutoLabelingWidget(QWidget):
         # --- Configuration for: edit_iou ---
         self.edit_iou.setStyleSheet(get_double_spinbox_style())
         self.edit_iou.valueChanged.connect(self.on_iou_value_changed)
+
+        # --- Configuration for: input_min_area ---
+        self.input_min_area.setText(self.tr("Min Area"))
+
+        # --- Configuration for: edit_min_area ---
+        self.edit_min_area.setStyleSheet(get_double_spinbox_style())
+        self.edit_min_area.setToolTip(
+            self.tr(
+                "Discard detections smaller than this area "
+                "(pixels squared). Set to 0 to disable filtering."
+            )
+        )
+        self.edit_min_area.valueChanged.connect(
+            self.on_min_area_value_changed
+        )
 
         # --- Configuration for: edit_text ---
         self.edit_text.setStyleSheet(get_lineedit_style())
@@ -1282,6 +1299,8 @@ class AutoLabelingWidget(QWidget):
             "edit_text",
             "edit_conf",
             "edit_iou",
+            "input_min_area",
+            "edit_min_area",
             "input_box_thres",
             "input_conf",
             "input_iou",
@@ -1343,6 +1362,10 @@ class AutoLabelingWidget(QWidget):
     def on_iou_value_changed(self, value):
         """Handle iou value changed"""
         self.model_manager.set_auto_labeling_iou(value)
+
+    def on_min_area_value_changed(self, value):
+        """Handle min area value changed"""
+        self.model_manager.set_auto_labeling_min_area(value)
 
     def _on_toggle_preserve_existing_annotations_toggled(self, checked):
         """Handle toggle button state change - update UI and notify backend"""
