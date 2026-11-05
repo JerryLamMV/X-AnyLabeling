@@ -316,11 +316,26 @@ def test_cli_filename_takes_priority(make_window, tmp_path):
 def test_ai_panel_shown_by_default(window):
     widget = window.labeling_widget.view
     assert widget.auto_labeling_widget.isVisible() is True
+    # Nothing is open yet, so there is nothing to run; Auto Run stays off
+    # until an image loads (batch.py indexes fn_to_index[self.filename]).
+    assert widget.actions.run_all_images.isEnabled() is False
+
+
+def test_run_all_enabled_once_an_image_is_open(window, tmp_path):
+    widget = window.labeling_widget.view
+    paths = generate_images(tmp_path / "images", [2], 32)
+    widget.import_image_folder(str(tmp_path / "images"), load=False)
+    widget.load_file(paths[2][0])
+
+    assert widget.auto_labeling_widget.isVisible() is True
     assert widget.actions.run_all_images.isEnabled() is True
 
 
-def test_ai_panel_toggle_keeps_run_all_in_sync(window):
+def test_ai_panel_toggle_keeps_run_all_in_sync(window, tmp_path):
     widget = window.labeling_widget.view
+    paths = generate_images(tmp_path / "images", [2], 32)
+    widget.import_image_folder(str(tmp_path / "images"), load=False)
+    widget.load_file(paths[2][0])
     widget.toggle_auto_labeling_widget()
     assert widget.auto_labeling_widget.isVisible() is False
     assert widget.actions.run_all_images.isEnabled() is False
@@ -328,3 +343,89 @@ def test_ai_panel_toggle_keeps_run_all_in_sync(window):
     widget.toggle_auto_labeling_widget()
     assert widget.auto_labeling_widget.isVisible() is True
     assert widget.actions.run_all_images.isEnabled() is True
+
+
+def test_clearing_filter_erases_saved_value(make_window, tmp_path):
+    """A filter the user cleared must not come back on the next launch."""
+    paths = generate_images(tmp_path / "images", [2], 32)
+    settings = RealQSettings(
+        str(tmp_path / "settings.ini"), RealQSettings.Format.IniFormat
+    )
+    settings.setValue("label_filter", "object_1")
+    settings.sync()
+    settings = None
+    built = make_window()
+    widget = built.labeling_widget.view
+    paths = generate_images(tmp_path / "images", [2], 32)
+    widget.import_image_folder(str(tmp_path / "images"), load=False)
+    widget.load_file(paths[2][0])
+    widget.set_label_filter_value("")
+    widget.dirty = False
+    built.close()
+
+    settings = RealQSettings(
+        str(tmp_path / "settings.ini"), RealQSettings.Format.IniFormat
+    )
+    assert settings.value("label_filter", "") == ""
+
+
+def test_non_string_last_open_dir_does_not_crash_startup(
+    make_window, tmp_path
+):
+    """A corrupted registry value must not stop the app from launching."""
+    built = make_window(seed={"last_open_dir": ["C:\nope"]})
+    widget = built.labeling_widget.view
+
+    assert widget.file_list_widget.count() == 0
+    assert widget.filename is None
+
+
+def test_run_all_disabled_after_closing_file(window, tmp_path):
+    """Auto Run needs an open image; closing one must disable it."""
+    widget = window.labeling_widget.view
+    paths = generate_images(tmp_path / "images", [2], 32)
+    widget.import_image_folder(str(tmp_path / "images"), load=False)
+    widget.load_file(paths[2][0])
+    assert widget.actions.run_all_images.isEnabled()
+
+    widget.close_file()
+
+    assert widget.filename is None
+    assert widget.actions.run_all_images.isEnabled() is False
+
+
+def test_startup_does_not_scan_exif(make_window, tmp_path, monkeypatch):
+    """Restoring the last directory must not trigger a background EXIF scan."""
+    from anylabeling.views.labeling.utils import async_exif
+
+    generate_images(tmp_path / "images", [1, 2], 32)
+    calls = []
+    monkeypatch.setattr(
+        async_exif.AsyncExifScanner,
+        "start_scan",
+        lambda self, files: calls.append(list(files)),
+    )
+
+    built = make_window(seed={"last_open_dir": str(tmp_path / "images")})
+    widget = built.labeling_widget.view
+
+    assert widget.file_list_widget.count() == 2
+    assert calls == []
+
+
+def test_user_import_still_scans_exif(window, tmp_path, monkeypatch):
+    """The EXIF scan is not lost for normal, user-initiated imports."""
+    from anylabeling.views.labeling.utils import async_exif
+
+    generate_images(tmp_path / "images", [1, 2], 32)
+    calls = []
+    monkeypatch.setattr(
+        async_exif.AsyncExifScanner,
+        "start_scan",
+        lambda self, files: calls.append(list(files)),
+    )
+
+    widget = window.labeling_widget.view
+    widget.import_image_folder(str(tmp_path / "images"))
+
+    assert len(calls) == 1 and len(calls[0]) == 2

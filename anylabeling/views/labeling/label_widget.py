@@ -153,6 +153,18 @@ def _find_next_label_loop_shape(shapes, start_index, canvas_shapes):
     return len(shapes), None
 
 
+def _as_path(value):
+    """Return ``value`` as a path string, or None if it cannot be one.
+
+    QSettings reads a hand-edited key back as whatever type holds it, and
+    ``osp.isdir`` raises TypeError on a list. Startup must never fail over
+    a corrupt settings value, so anything but a non-empty string is None.
+    """
+    if isinstance(value, str) and value:
+        return value
+    return None
+
+
 def _create_file_status_icon(color, filled=True):
     pixmap = QtGui.QPixmap(10, 12)
     pixmap.fill(Qt.GlobalColor.transparent)
@@ -2207,10 +2219,6 @@ class LabelingWidget(LabelDialog):
             group_selected_shapes=group_selected_shapes,
             ungroup_selected_shapes=ungroup_selected_shapes,
         )
-        # The auto-labeling panel is shown at startup, so its dependent
-        # action must start enabled. ``toggle_auto_labeling_widget`` keeps
-        # the two in sync from then on.
-        self.actions.run_all_images.setEnabled(True)
 
         for digit_action in (
             self.actions.digit_shortcut_0,
@@ -2997,7 +3005,9 @@ class LabelingWidget(LabelDialog):
         # Restore application settings.
         self.settings = QtCore.QSettings("anylabeling", "anylabeling")
         self.recent_files = self.settings.value("recent_files", []) or []
-        self.last_open_dir = self.settings.value("last_open_dir", None) or None
+        # A hand-edited registry can hold anything; only a non-empty string
+        # is a usable path, and every consumer calls osp.isdir() on it.
+        self.last_open_dir = _as_path(self.settings.value("last_open_dir", ""))
         restored_filter = self.settings.value("label_filter", "")
         if restored_filter and isinstance(restored_filter, str):
             self._label_filter_value = restored_filter
@@ -3013,7 +3023,9 @@ class LabelingWidget(LabelDialog):
             and self.last_open_dir
             and osp.isdir(self.last_open_dir)
         ):
-            self.import_image_folder(self.last_open_dir, load=False)
+            self.import_image_folder(
+                self.last_open_dir, load=False, scan_exif=False
+            )
             saved_filename = self.settings.value("filename", "")
             if saved_filename and str(saved_filename) in self.fn_to_index:
                 self.filename = str(saved_filename)
@@ -3559,6 +3571,11 @@ class LabelingWidget(LabelDialog):
             self.actions.shape_manager.setEnabled(True)
         else:
             self.actions.shape_manager.setEnabled(False)
+        # Auto Run is only usable with an image open and the AI panel
+        # visible; batch.py indexes fn_to_index[self.filename] directly.
+        self.actions.run_all_images.setEnabled(
+            bool(value) and self.auto_labeling_widget.isVisible()
+        )
         self.update_browse_actions()
 
     def update_browse_actions(self):
@@ -7227,6 +7244,10 @@ class LabelingWidget(LabelDialog):
             self.settings.setValue("last_open_dir", self.last_open_dir)
         if self._label_filter_value:
             self.settings.setValue("label_filter", self._label_filter_value)
+        else:
+            # "All Labels" must erase the old value, otherwise the next
+            # launch silently re-applies a filter the user has removed.
+            self.settings.remove("label_filter")
 
         if hasattr(self, "navigator_dialog"):
             navigator_visible = self.navigator_dialog.isVisible()
@@ -7826,7 +7847,9 @@ class LabelingWidget(LabelDialog):
         if valid_files and self._config.get("exif_scan_enabled", True):
             self.async_exif_scanner.start_scan(valid_files)
 
-    def import_image_folder(self, dirpath, pattern=None, load=True):
+    def import_image_folder(
+        self, dirpath, pattern=None, load=True, scan_exif=True
+    ):
         if not self.may_continue() or not dirpath:
             return
 
@@ -7881,7 +7904,11 @@ class LabelingWidget(LabelDialog):
         self.toggle_actions(True)
         self.open_next_image(load=load)
 
-        if image_files and self._config.get("exif_scan_enabled", True):
+        if (
+            image_files
+            and scan_exif
+            and self._config.get("exif_scan_enabled", True)
+        ):
             self.async_exif_scanner.start_scan(image_files)
 
     def toggle_auto_labeling_widget(self):
@@ -7891,7 +7918,11 @@ class LabelingWidget(LabelDialog):
             self.actions.run_all_images.setEnabled(False)
         else:
             self.auto_labeling_widget.show()
-            self.actions.run_all_images.setEnabled(True)
+        # Auto Run also needs an open image (batch.py indexes
+        # fn_to_index[self.filename] without a guard).
+        self.actions.run_all_images.setEnabled(
+            self.auto_labeling_widget.isVisible() and self.filename is not None
+        )
         self.update_thumbnail_display()
 
     @pyqtSlot()
