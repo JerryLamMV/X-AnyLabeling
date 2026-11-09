@@ -20,6 +20,11 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 from PyQt6.QtCore import Qt
 
 from ..pointcloud.icons import get_icon
+from ..schema import (
+    TARGET_PRESENCE_ABSENT,
+    TARGET_PRESENCE_CONFIRMED,
+    TARGET_PRESENCE_UNCONFIRMED,
+)
 from ..utils.image import pil_to_qimage
 from ..utils.qt import new_icon
 from ..utils.style import (
@@ -150,6 +155,8 @@ class CanvasAdjustmentWidget(QtWidgets.QWidget):
     brightness_contrast_changed = QtCore.pyqtSignal(int, int)
     geometry_changed = QtCore.pyqtSignal()
     status_changed = QtCore.pyqtSignal(object)
+    #: Emitted when the operator picks a target-presence state for the image.
+    target_presence_changed = QtCore.pyqtSignal(str)
     grid_changed = QtCore.pyqtSignal(bool, int, str, int, bool)
 
     SLIDER_WIDTH = 90
@@ -350,6 +357,62 @@ class CanvasAdjustmentWidget(QtWidgets.QWidget):
             status_layout.addWidget(button)
         content_layout.addLayout(status_layout)
         self.set_status(False)
+
+        target_layout = QtWidgets.QHBoxLayout()
+        target_layout.setContentsMargins(0, 0, 0, 0)
+        target_layout.setSpacing(4)
+        target_label = QtWidgets.QLabel(self.tr("Target"))
+        target_label.setFixedWidth(64)
+        target_label.setStyleSheet(self._LABEL_CSS)
+        target_layout.addWidget(target_label)
+        self.target_presence_buttons = {}
+        self._target_presence_group = QtWidgets.QButtonGroup(self)
+        self._target_presence_group.setExclusive(True)
+        target_tooltip = self.tr(
+            "Select whether this image has a target before drawing or "
+            "running auto-labeling."
+        )
+        for status, text, name, tooltip in (
+            (
+                TARGET_PRESENCE_UNCONFIRMED,
+                self.tr("Unconfirmed"),
+                "target_unconfirmed",
+                target_tooltip,
+            ),
+            (
+                TARGET_PRESENCE_CONFIRMED,
+                self.tr("Target present"),
+                "target_confirmed",
+                target_tooltip,
+            ),
+            (
+                TARGET_PRESENCE_ABSENT,
+                self.tr("No target"),
+                "target_absent",
+                target_tooltip
+                + " "
+                + self.tr(
+                    "Use this when a target cannot be annotated because of "
+                    "occlusion."
+                ),
+            ),
+        ):
+            button = QtWidgets.QRadioButton(text)
+            button.setObjectName(name)
+            button.setToolTip(tooltip)
+            button.clicked.connect(
+                lambda _checked, value=status: self.target_presence_changed.emit(
+                    value
+                )
+            )
+            if self.target_presence_buttons:
+                target_layout.addStretch()
+            self._target_presence_group.addButton(button)
+            self.target_presence_buttons[status] = button
+            target_layout.addWidget(button)
+        content_layout.addLayout(target_layout)
+        self.set_target_presence(TARGET_PRESENCE_UNCONFIRMED)
+
         layout.addWidget(self.content_widget)
         layout.addLayout(header_layout)
 
@@ -631,6 +694,13 @@ class CanvasAdjustmentWidget(QtWidgets.QWidget):
 
     def set_status(self, status):
         self.status_buttons[status].setChecked(True)
+
+    def set_target_presence(self, status):
+        """Check ``status`` without emitting ``target_presence_changed``."""
+        button = self.target_presence_buttons.get(status)
+        if button is None:
+            return
+        button.setChecked(True)
 
     def set_opacity(self, value):
         """Set the opacity slider without emitting ``opacity_changed``."""

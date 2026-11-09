@@ -83,6 +83,7 @@ class TestLabelWidgetAttributes(unittest.TestCase):
             other_data={},
             _relation_data_for_shapes=Mock(return_value={}),
             _annotation_checked=Mock(return_value=False),
+            _target_presence=Mock(return_value="unconfirmed"),
             image=SimpleNamespace(
                 height=Mock(return_value=100),
                 width=Mock(return_value=200),

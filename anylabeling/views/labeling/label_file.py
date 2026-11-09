@@ -14,9 +14,11 @@ from .label_converter import LabelConverter
 from .logger import logger
 from .schema import (
     IMAGE_TAGS_FIELD,
+    TARGET_PRESENCE_FIELD,
     XLABEL_BASIC_FIELDS,
     create_xlabel_template,
     normalize_image_data,
+    normalize_target_presence,
 )
 from .shape import Shape
 
@@ -135,6 +137,11 @@ class LabelFile:
         other_data["checked"] = (
             "failed" if checked == "failed" else checked is True
         )
+        # A human decision, so an absent or malformed value must not read as
+        # a confirmation.
+        other_data[TARGET_PRESENCE_FIELD] = normalize_target_presence(
+            data.get(TARGET_PRESENCE_FIELD)
+        )
 
         # Only replace data after everything is loaded.
         self.flags = flags
@@ -182,10 +189,11 @@ class LabelFile:
             image_path=image_path,
             image_height=image_height,
             image_width=image_width,
+            target_presence=other_data.get(TARGET_PRESENCE_FIELD),
         )
 
         for key, value in other_data.items():
-            if key == "checked":
+            if key in ("checked", TARGET_PRESENCE_FIELD):
                 continue
             assert key not in data
             data[key] = value

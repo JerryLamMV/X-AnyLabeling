@@ -75,6 +75,7 @@ class TestLabelWidgetGroups(unittest.TestCase):
             actions=SimpleNamespace(paste=Mock()),
             load_shapes=Mock(),
             set_dirty=Mock(),
+            can_create_annotations=Mock(return_value=True),
         )
 
         LabelingWidget.copy_selected_shape(widget)

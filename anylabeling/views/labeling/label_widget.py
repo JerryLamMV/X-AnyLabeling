@@ -54,7 +54,12 @@ from .utils.style import (
 from ...config import get_config, save_config
 from .label_file import LabelFile, LabelFileError
 from .logger import logger
-from .schema import IMAGE_TAGS_FIELD
+from .schema import (
+    IMAGE_TAGS_FIELD,
+    TARGET_PRESENCE_FIELD,
+    TARGET_PRESENCE_UNCONFIRMED,
+    normalize_target_presence,
+)
 from .settings import SettingsController, SettingsDialog
 from .settings.runtime_applier import SettingsRuntimeApplier
 from .settings.schema import (
@@ -562,6 +567,9 @@ class LabelingWidget(LabelDialog):
         )
         self.canvas_adjustment.status_changed.connect(
             self.set_annotation_checked
+        )
+        self.canvas_adjustment.target_presence_changed.connect(
+            self.set_target_presence
         )
         self.canvas_adjustment.geometry_changed.connect(
             self._position_canvas_adjustment
@@ -3522,27 +3530,10 @@ class LabelingWidget(LabelDialog):
             utils.new_icon("save-check" if self.label_file else "save")
         )
         self.actions.union_selection.setEnabled(False)
-        self.actions.create_mode.setEnabled(True)
-        self.actions.create_brush_polygon_mode.setEnabled(True)
-        self.actions.create_magic_wand_mode.setEnabled(True)
-        self.actions.create_rectangle_mode.setEnabled(True)
-        self.actions.create_cuboid_mode.setEnabled(True)
-        self.actions.create_rotation_mode.setEnabled(True)
-        self.actions.create_quadrilateral_mode.setEnabled(True)
-        self.actions.create_circle_mode.setEnabled(True)
-        self.actions.create_line_mode.setEnabled(True)
-        self.actions.create_point_mode.setEnabled(True)
-        self.actions.create_line_strip_mode.setEnabled(True)
-        self.actions.digit_shortcut_0.setEnabled(True)
-        self.actions.digit_shortcut_1.setEnabled(True)
-        self.actions.digit_shortcut_2.setEnabled(True)
-        self.actions.digit_shortcut_3.setEnabled(True)
-        self.actions.digit_shortcut_4.setEnabled(True)
-        self.actions.digit_shortcut_5.setEnabled(True)
-        self.actions.digit_shortcut_6.setEnabled(True)
-        self.actions.digit_shortcut_7.setEnabled(True)
-        self.actions.digit_shortcut_8.setEnabled(True)
-        self.actions.digit_shortcut_9.setEnabled(True)
+        # A successful save must not reopen drawing on a frame whose target
+        # presence is still unconfirmed: the gate outlives set_clean().
+        for action in self._target_presence_drawing_actions():
+            action.setEnabled(self.can_create_annotations())
 
         self.update_progress_title()
 
@@ -3571,10 +3562,13 @@ class LabelingWidget(LabelDialog):
             self.actions.shape_manager.setEnabled(True)
         else:
             self.actions.shape_manager.setEnabled(False)
-        # Auto Run is only usable with an image open and the AI panel
-        # visible; batch.py indexes fn_to_index[self.filename] directly.
+        # Auto Run is only usable with an image open, the AI panel
+        # visible, and a confirmed target-presence answer; batch.py indexes
+        # fn_to_index[self.filename] directly.
         self.actions.run_all_images.setEnabled(
-            bool(value) and self.auto_labeling_widget.isVisible()
+            bool(value)
+            and self.auto_labeling_widget.isVisible()
+            and self.can_create_annotations()
         )
         self.update_browse_actions()
 
@@ -3668,6 +3662,12 @@ class LabelingWidget(LabelDialog):
         self.image_data = None
         self.label_file = None
         self.other_data = {}
+        # The next image starts unanswered; the panel must not keep showing
+        # the previous image's answer.
+        if hasattr(self, "canvas_adjustment"):
+            self.canvas_adjustment.set_target_presence(
+                TARGET_PRESENCE_UNCONFIRMED
+            )
         if hasattr(self, "image_tags_widget"):
             self.image_tags_widget.set_interactions_enabled(False)
             self.image_tags_widget.set_tags([])
@@ -4312,6 +4312,12 @@ class LabelingWidget(LabelDialog):
         disable_auto_labeling=True,
         preserve_brush_mode=False,
     ):
+        # Entering creation without an answer would let the operator draw on
+        # a frame they have not classified. Returning to edit is always fine.
+        if not edit and not self.can_create_annotations():
+            self._leave_creation_state()
+            self.update_labeling_instruction()
+            return
         if not preserve_brush_mode:
             if getattr(self.canvas, "is_brush_mode", False):
                 self.canvas.cancel_brush_mode()
@@ -4334,27 +4340,10 @@ class LabelingWidget(LabelDialog):
         self.canvas.create_mode = create_mode
         self.canvas._brush_drawing = False
         if edit:
-            self.actions.create_mode.setEnabled(True)
-            self.actions.create_brush_polygon_mode.setEnabled(True)
-            self.actions.create_magic_wand_mode.setEnabled(True)
-            self.actions.create_rectangle_mode.setEnabled(True)
-            self.actions.create_cuboid_mode.setEnabled(True)
-            self.actions.create_rotation_mode.setEnabled(True)
-            self.actions.create_quadrilateral_mode.setEnabled(True)
-            self.actions.create_circle_mode.setEnabled(True)
-            self.actions.create_line_mode.setEnabled(True)
-            self.actions.create_point_mode.setEnabled(True)
-            self.actions.create_line_strip_mode.setEnabled(True)
-            self.actions.digit_shortcut_0.setEnabled(True)
-            self.actions.digit_shortcut_1.setEnabled(True)
-            self.actions.digit_shortcut_2.setEnabled(True)
-            self.actions.digit_shortcut_3.setEnabled(True)
-            self.actions.digit_shortcut_4.setEnabled(True)
-            self.actions.digit_shortcut_5.setEnabled(True)
-            self.actions.digit_shortcut_6.setEnabled(True)
-            self.actions.digit_shortcut_7.setEnabled(True)
-            self.actions.digit_shortcut_8.setEnabled(True)
-            self.actions.digit_shortcut_9.setEnabled(True)
+            # Returning to edit must not hand back a creation entry that the
+            # target-presence answer still forbids, and duplicate/paste keep
+            # their own selection/clipboard preconditions.
+            self._sync_annotation_creation_state()
         else:
             self.hide_attributes_panel()
             self.actions.union_selection.setEnabled(False)
@@ -4371,23 +4360,22 @@ class LabelingWidget(LabelDialog):
             }
             if create_mode not in create_actions:
                 raise ValueError(f"Unsupported create_mode: {create_mode}")
-            self.actions.create_mode.setEnabled(True)
+            # The chosen mode itself is what the caller asked for, so it stays
+            # disabled while the others remain available.
+            for action in create_actions.values():
+                action.setEnabled(True)
             self.actions.create_brush_polygon_mode.setEnabled(True)
             self.actions.create_magic_wand_mode.setEnabled(True)
-            self.actions.create_rectangle_mode.setEnabled(True)
-            self.actions.create_cuboid_mode.setEnabled(True)
-            self.actions.create_rotation_mode.setEnabled(True)
-            self.actions.create_quadrilateral_mode.setEnabled(True)
-            self.actions.create_circle_mode.setEnabled(True)
-            self.actions.create_line_mode.setEnabled(True)
-            self.actions.create_point_mode.setEnabled(True)
-            self.actions.create_line_strip_mode.setEnabled(True)
             create_actions[create_mode].setEnabled(False)
         self.actions.edit_mode.setEnabled(not edit)
         self.update_labeling_instruction()
 
     def toggle_brush_polygon_mode(self):
         """Toggle brush drawing mode for polygons."""
+        if not self.can_create_annotations():
+            self._leave_creation_state()
+            self.update_labeling_instruction()
+            return
         if (
             self.canvas.drawing()
             and self.canvas.create_mode == "polygon"
@@ -4402,6 +4390,10 @@ class LabelingWidget(LabelDialog):
 
     def toggle_magic_wand_mode(self):
         """Toggle thresholded flood selection for polygon creation."""
+        if not self.can_create_annotations():
+            self._leave_creation_state()
+            self.update_labeling_instruction()
+            return
         if self.canvas.drawing() and self.canvas.is_magic_wand_mode:
             self.toggle_draw_mode(True)
             return
@@ -4776,6 +4768,125 @@ class LabelingWidget(LabelDialog):
             "failed" if checked == "failed" else bool(checked)
         )
         self._sync_annotation_checked_state()
+        label_file = self.get_label_file()
+        if self.save_labels(label_file):
+            self.set_clean()
+
+    def _target_presence(self):
+        return normalize_target_presence(
+            self.other_data.get(TARGET_PRESENCE_FIELD)
+        )
+
+    def can_create_annotations(self):
+        """Whether this image may receive new annotations.
+
+        The operator has to answer "does this image have a target" first.
+        Only creation is gated: viewing, zooming, switching, saving and
+        editing existing shapes stay untouched.
+        """
+        if self.filename is None or self.image.isNull():
+            return False
+        return self._target_presence() != TARGET_PRESENCE_UNCONFIRMED
+
+    def _target_presence_drawing_actions(self):
+        """Every action that starts a new annotation.
+
+        Duplicating and pasting produce new shapes just as drawing does, so
+        they are gated with the drawing toolbar; ``copy`` is not, because
+        it leaves the image untouched.
+        """
+        actions = [getattr(self.actions, name) for name in (
+            "create_mode",
+            "create_brush_polygon_mode",
+            "create_magic_wand_mode",
+            "create_rectangle_mode",
+            "create_cuboid_mode",
+            "create_rotation_mode",
+            "create_quadrilateral_mode",
+            "create_circle_mode",
+            "create_line_mode",
+            "create_point_mode",
+            "create_line_strip_mode",
+            "duplicate",
+            "paste",
+        )]
+        actions.extend(
+            getattr(self.actions, f"digit_shortcut_{i}") for i in range(10)
+        )
+        return tuple(actions)
+
+    def _sync_annotation_creation_state(self):
+        """Keep creation entries in step with the target-presence answer."""
+        if not hasattr(self, "actions"):
+            return
+        allowed = self.can_create_annotations()
+        for action in self._target_presence_drawing_actions():
+            action.setEnabled(allowed)
+        if allowed:
+            # Duplicating and pasting still need their own precondition: a
+            # selection to duplicate, something on the clipboard to paste.
+            self._sync_duplicate_paste_state()
+        if not allowed:
+            self._leave_creation_state()
+        self.canvas.set_annotation_creation_enabled(allowed)
+        self._sync_auto_labeling_entry_state()
+
+    def _sync_duplicate_paste_state(self):
+        """Enable duplicate/paste only when their own inputs are present."""
+        if not self.can_create_annotations():
+            self.actions.duplicate.setEnabled(False)
+            self.actions.paste.setEnabled(False)
+            return
+        self.actions.duplicate.setEnabled(bool(self.canvas.selected_shapes))
+        self.actions.paste.setEnabled(
+            bool(self._config["system_clipboard"] or self._copied_shapes)
+        )
+
+    def _leave_creation_state(self):
+        """Drop any half-started creation when creation becomes invalid."""
+        if getattr(self.canvas, "is_brush_mode", False):
+            self.canvas.cancel_brush_mode()
+        if self.actions.edit_brush_mode.isChecked():
+            self.actions.edit_brush_mode.setChecked(False)
+        if self.canvas.is_magic_wand_mode:
+            self.canvas.set_magic_wand_mode(False)
+        if self.auto_labeling_widget.auto_labeling_mode != AutoLabelingMode.NONE:
+            self.clear_auto_labeling_marks()
+            self.auto_labeling_widget.set_auto_labeling_mode(None)
+        self.canvas.set_editing(True)
+        self.actions.edit_mode.setEnabled(False)
+
+    def _sync_auto_labeling_entry_state(self):
+        """Gate the AI panel's prediction entries on the same answer."""
+        if not hasattr(self, "auto_labeling_widget"):
+            return
+        self.auto_labeling_widget.set_annotation_creation_enabled(
+            self.can_create_annotations()
+        )
+        self.actions.run_all_images.setEnabled(
+            self.can_create_annotations()
+            and self.auto_labeling_widget.isVisible()
+        )
+
+    def _sync_target_presence_state(self):
+        self.canvas_adjustment.set_target_presence(self._target_presence())
+        self._sync_annotation_creation_state()
+
+    def set_target_presence(self, status):
+        """Record the operator's decision about this image having a target.
+
+        The answer is saved immediately, like the quality status: it is a
+        human decision that must survive an image switch even when no
+        shape was drawn. A failed save keeps the selection on screen and
+        reports the error; it never downgrades to unconfirmed and never
+        blocks switching images.
+        """
+        if self.filename is None or self.image.isNull():
+            return
+        self.other_data[TARGET_PRESENCE_FIELD] = normalize_target_presence(
+            status
+        )
+        self._sync_target_presence_state()
         label_file = self.get_label_file()
         if self.save_labels(label_file):
             self.set_clean()
@@ -5540,6 +5651,7 @@ class LabelingWidget(LabelDialog):
             flag = item.checkState() == Qt.CheckState.Checked
             flags[key] = flag
         self.other_data[CHECKED_FIELD] = self._annotation_checked()
+        self.other_data[TARGET_PRESENCE_FIELD] = self._target_presence()
         try:
             image_path = osp.relpath(self.image_path, osp.dirname(filename))
             if osp.dirname(filename) and not osp.exists(osp.dirname(filename)):
@@ -5617,7 +5729,9 @@ class LabelingWidget(LabelDialog):
         self.actions.delete.setEnabled(
             has_unlocked and not (group_shapes and has_locked)
         )
-        self.actions.duplicate.setEnabled(n_selected)
+        self.actions.duplicate.setEnabled(
+            bool(n_selected) and self.can_create_annotations()
+        )
         self.actions.copy.setEnabled(n_selected)
         self.actions.edit.setEnabled(n_selected >= 1 and same_type)
         self.actions.copy_coordinates.setEnabled(n_selected == 1)
@@ -6080,6 +6194,7 @@ class LabelingWidget(LabelDialog):
             flag = item.checkState() == Qt.CheckState.Checked
             flags[key] = flag
         self.other_data[CHECKED_FIELD] = self._annotation_checked()
+        self.other_data[TARGET_PRESENCE_FIELD] = self._target_presence()
         try:
             image_path = osp.relpath(self.image_path, osp.dirname(filename))
             if osp.dirname(filename) and not osp.exists(osp.dirname(filename)):
@@ -6116,6 +6231,8 @@ class LabelingWidget(LabelDialog):
             return False
 
     def duplicate_selected_shape(self):
+        if not self.can_create_annotations():
+            return
         added_shapes = self.canvas.duplicate_selected_shapes()
         self.label_list.clearSelection()
         self.label_list.setUpdatesEnabled(False)
@@ -6129,6 +6246,8 @@ class LabelingWidget(LabelDialog):
         self.set_dirty()
 
     def paste_selected_shape(self):
+        if not self.can_create_annotations():
+            return
         if self._config["system_clipboard"]:
             clipboard = QtWidgets.QApplication.clipboard()
             json_str = clipboard.text()
@@ -6155,6 +6274,7 @@ class LabelingWidget(LabelDialog):
         self._config["system_clipboard"] = system_clipboard
         self.actions.paste.setEnabled(
             bool(system_clipboard or self._copied_shapes)
+            and self.can_create_annotations()
         )
 
     def copy_selected_shape(self):
@@ -6912,6 +7032,7 @@ class LabelingWidget(LabelDialog):
             self.image_path = self.label_file.resolved_image_path
             self.other_data = self.label_file.other_data
             self.other_data[CHECKED_FIELD] = self._annotation_checked()
+            self.other_data[TARGET_PRESENCE_FIELD] = self._target_presence()
             with QtCore.QSignalBlocker(self.shape_text_edit):
                 self.shape_text_edit.setPlainText(
                     self.other_data.get("description", "")
@@ -6921,7 +7042,10 @@ class LabelingWidget(LabelDialog):
             if self.image_data:
                 self.image_path = filename
             self.label_file = None
-            self.other_data = {CHECKED_FIELD: False}
+            self.other_data = {
+                CHECKED_FIELD: False,
+                TARGET_PRESENCE_FIELD: TARGET_PRESENCE_UNCONFIRMED,
+            }
             with QtCore.QSignalBlocker(self.shape_text_edit):
                 self.shape_text_edit.setPlainText("")
         self.shape_text_label.setText(self.tr("Image Description"))
@@ -7071,6 +7195,7 @@ class LabelingWidget(LabelDialog):
         self.toggle_actions(True)
         self.canvas.setFocus()
         self._sync_annotation_checked_state()
+        self._sync_target_presence_state()
         self.update_thumbnail_display()
 
         # Reveal the adjustment panel now that an image is loaded.
@@ -7919,9 +8044,12 @@ class LabelingWidget(LabelDialog):
         else:
             self.auto_labeling_widget.show()
         # Auto Run also needs an open image (batch.py indexes
-        # fn_to_index[self.filename] without a guard).
+        # fn_to_index[self.filename] without a guard) and a confirmed
+        # target-presence answer, or batch would label frames nobody
+        # classified.
         self.actions.run_all_images.setEnabled(
-            self.auto_labeling_widget.isVisible() and self.filename is not None
+            self.auto_labeling_widget.isVisible()
+            and self.can_create_annotations()
         )
         self.update_thumbnail_display()
 

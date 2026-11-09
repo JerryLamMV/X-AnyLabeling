@@ -40,6 +40,7 @@ class TestLabelWidgetBrushMode(unittest.TestCase):
             ),
             label_list=Mock(),
             actions=SimpleNamespace(**{name: Mock() for name in action_names}),
+            can_create_annotations=Mock(return_value=True),
             _no_selection_slot=False,
             attributes=None,
             refresh_shape_lock_action=Mock(),
@@ -147,6 +148,7 @@ class TestLabelWidgetBrushMode(unittest.TestCase):
         widget = SimpleNamespace(
             canvas=canvas,
             toggle_draw_mode=Mock(),
+            can_create_annotations=Mock(return_value=True),
             actions=SimpleNamespace(
                 create_mode=Mock(),
                 create_brush_polygon_mode=Mock(),
@@ -197,6 +199,7 @@ class TestLabelWidgetBrushMode(unittest.TestCase):
             auto_labeling_widget=SimpleNamespace(
                 auto_labeling_mode=AutoLabelingMode.NONE
             ),
+            can_create_annotations=Mock(return_value=True),
             set_text_editing=Mock(),
             hide_attributes_panel=Mock(),
             update_labeling_instruction=Mock(),

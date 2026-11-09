@@ -88,6 +88,56 @@ class TestLabelFileSave(unittest.TestCase):
             self.assertIn("imageData", data)
             self.assertIsNone(data["imageData"])
 
+    def test_target_presence_is_normalized_on_save(self):
+        cases = [
+            ({"target_presence": "confirmed"}, "confirmed"),
+            ({"target_presence": "absent"}, "absent"),
+            ({"target_presence": "unconfirmed"}, "unconfirmed"),
+            ({"target_presence": None}, "unconfirmed"),
+            ({"target_presence": True}, "unconfirmed"),
+            ({"target_presence": "invalid"}, "unconfirmed"),
+            ({}, "unconfirmed"),
+        ]
+        for other_data, expected in cases:
+            with self.subTest(other_data=other_data):
+                with tempfile.TemporaryDirectory() as directory:
+                    filename = os.path.join(directory, "annotation.json")
+                    label = label_file.LabelFile()
+                    label.save(
+                        filename=filename,
+                        shapes=[],
+                        image_path="image.png",
+                        image_height=1,
+                        image_width=1,
+                        other_data=other_data,
+                    )
+
+                    with open(filename, "r", encoding="utf-8") as stream:
+                        data = json.load(stream)
+                    self.assertEqual(data["target_presence"], expected)
+
+    def test_target_presence_does_not_disturb_checked_or_shapes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            filename = os.path.join(directory, "annotation.json")
+            label = label_file.LabelFile()
+            label.save(
+                filename=filename,
+                shapes=[],
+                image_path="image.png",
+                image_height=1,
+                image_width=1,
+                other_data={
+                    "target_presence": "confirmed",
+                    "checked": "failed",
+                },
+            )
+
+            with open(filename, "r", encoding="utf-8") as stream:
+                data = json.load(stream)
+            self.assertEqual(data["target_presence"], "confirmed")
+            self.assertEqual(data["checked"], "failed")
+            self.assertEqual(data["shapes"], [])
+
     def test_legacy_embedded_image_is_rewritten_as_null(self):
         """Re-saving a legacy file drops the base64 payload, keeping null."""
         with tempfile.TemporaryDirectory() as directory:

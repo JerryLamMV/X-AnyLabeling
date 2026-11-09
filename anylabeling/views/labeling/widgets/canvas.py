@@ -142,6 +142,9 @@ class Canvas(
         self.mode = self.EDIT
         self.is_auto_labeling = False
         self.is_move_editing = False
+        # Defaults to allowed so a bare canvas behaves as before; the owner
+        # closes this while the image's target presence is unconfirmed.
+        self._annotation_creation_enabled = True
         self.auto_labeling_mode: AutoLabelingMode = None
         self.shapes = []
         self.relations = []
@@ -932,6 +935,22 @@ class Canvas(
         self.is_magic_wand_mode = bool(enabled)
         if not enabled:
             self._magic_wand_source = None
+
+    def set_annotation_creation_enabled(self, enabled: bool) -> None:
+        """Allow or forbid starting new shapes with the mouse.
+
+        Disabling drops any half-drawn shape and returns to EDIT, so the
+        canvas cannot keep creating once the operator has withdrawn the
+        permission. Editing, panning and zooming are never blocked.
+        """
+        self._annotation_creation_enabled = bool(enabled)
+        if not self._annotation_creation_enabled:
+            self.cancel_drawing()
+            self.set_editing(True)
+
+    def annotation_creation_enabled(self) -> bool:
+        """Whether new shapes may be started here."""
+        return self._annotation_creation_enabled
 
     # ------------------------------------------------------------------ #
     # Brush edit mode
@@ -2835,6 +2854,10 @@ class Canvas(
                 ev.globalPosition()
             ):
                 ev.accept()
+                return
+            if self.drawing() and not self._annotation_creation_enabled:
+                # Creation was withdrawn (target not confirmed yet); swallow
+                # the press instead of starting a shape.
                 return
             if self.is_magic_wand_mode and self.drawing():
                 if self._start_magic_wand(pos, ev.position()):

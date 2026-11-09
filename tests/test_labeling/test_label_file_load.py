@@ -52,6 +52,40 @@ class TestLabelFileLoad(unittest.TestCase):
             loaded = label_file.LabelFile(label_path)
             self.assertEqual(loaded.resolved_image_path, local_image_path)
 
+    def test_target_presence_is_normalized_on_load(self):
+        cases = [
+            ({"target_presence": "confirmed"}, "confirmed"),
+            ({"target_presence": "absent"}, "absent"),
+            ({"target_presence": "unconfirmed"}, "unconfirmed"),
+            ({"target_presence": None}, "unconfirmed"),
+            ({"target_presence": 1}, "unconfirmed"),
+            ({"target_presence": "invalid"}, "unconfirmed"),
+            ({}, "unconfirmed"),
+        ]
+        for extra, expected in cases:
+            with self.subTest(extra=extra):
+                with tempfile.TemporaryDirectory() as directory:
+                    image_path = os.path.join(directory, "image.png")
+                    Image.new("RGB", (2, 3), "white").save(image_path)
+                    label_path = os.path.join(directory, "image.json")
+                    data = {
+                        "version": "test",
+                        "flags": {},
+                        "shapes": [],
+                        "imagePath": "image.png",
+                        "imageData": None,
+                        "imageHeight": 3,
+                        "imageWidth": 2,
+                    }
+                    data.update(extra)
+                    with open(label_path, "w", encoding="utf-8") as stream:
+                        json.dump(data, stream)
+
+                    loaded = label_file.LabelFile(label_path)
+                    self.assertEqual(
+                        loaded.other_data["target_presence"], expected
+                    )
+
     def test_missing_image_reports_path(self):
         with tempfile.TemporaryDirectory() as directory:
             label_path = os.path.join(directory, "image.json")

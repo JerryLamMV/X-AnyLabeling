@@ -1,4 +1,5 @@
 import os
+import time
 import unittest
 
 import numpy as np
@@ -60,6 +61,40 @@ class TestCanvasAdjustmentWidget(unittest.TestCase):
         self.assertFalse(self.widget.status_buttons["failed"].isChecked())
         self.assertEqual(len(signal_spy), 1)
 
+    def test_target_presence_selection_and_programmatic_sync(self):
+        signal_spy = QtTest.QSignalSpy(self.widget.target_presence_changed)
+        self.assertTrue(
+            self.widget.target_presence_buttons["unconfirmed"].isChecked()
+        )
+
+        self.widget.target_presence_buttons["confirmed"].click()
+        self.assertEqual(list(signal_spy[0]), ["confirmed"])
+        self.widget.target_presence_buttons["absent"].click()
+        self.assertEqual(list(signal_spy[1]), ["absent"])
+        self.assertEqual(len(signal_spy), 2)
+
+        self.widget.set_target_presence("confirmed")
+        self.assertTrue(
+            self.widget.target_presence_buttons["confirmed"].isChecked()
+        )
+        self.assertFalse(
+            self.widget.target_presence_buttons["absent"].isChecked()
+        )
+        self.assertEqual(len(signal_spy), 2)
+
+    def test_target_presence_row_is_separate_from_status_row(self):
+        self.assertIsNot(
+            self.widget.target_presence_buttons["absent"],
+            self.widget.status_buttons["failed"],
+        )
+        statuses = set(self.widget.target_presence_buttons)
+        self.assertEqual(statuses, {"unconfirmed", "confirmed", "absent"})
+
+    def test_target_presence_tooltips_explain_confirmation(self):
+        buttons = self.widget.target_presence_buttons
+        self.assertIn("drawing", buttons["confirmed"].toolTip())
+        self.assertIn("occlusion", buttons["absent"].toolTip())
+
     def test_toggle_collapses_to_button_and_restores_content(self):
         geometry_spy = QtTest.QSignalSpy(self.widget.geometry_changed)
         expanded_size = self.widget.sizeHint()
@@ -94,6 +129,16 @@ class TestCanvasAdjustmentWidget(unittest.TestCase):
         self.assertEqual(self.widget.sizeHint(), expanded_size)
         self.assertIn("Collapse", self.widget.toggle_button.toolTip())
 
+    def _wait_until(self, predicate, timeout_ms=2000):
+        """Pump the event loop until ``predicate`` holds or time runs out.
+
+        The throttle tests used to sleep a fixed interval + 10 ms, which
+        intermittently expired before the timer fired on a loaded machine.
+        """
+        deadline = time.monotonic() + timeout_ms / 1000
+        while not predicate() and time.monotonic() < deadline:
+            QtTest.QTest.qWait(10)
+
     def test_brightness_contrast_updates_are_throttled(self):
         signal_spy = QtTest.QSignalSpy(self.widget.brightness_contrast_changed)
 
@@ -102,7 +147,7 @@ class TestCanvasAdjustmentWidget(unittest.TestCase):
         self.widget.brightness_slider.setValue(53)
 
         self.assertEqual(len(signal_spy), 0)
-        QtTest.QTest.qWait(self.widget.BC_UPDATE_INTERVAL_MS + 10)
+        self._wait_until(lambda: len(signal_spy) >= 1)
         self.assertEqual(len(signal_spy), 1)
         self.assertEqual(list(signal_spy[0]), [53, 50])
 
@@ -111,7 +156,7 @@ class TestCanvasAdjustmentWidget(unittest.TestCase):
 
         self.widget.brightness_slider.setValue(51)
         self.widget.set_brightness_contrast(60, 70)
-        QtTest.QTest.qWait(self.widget.BC_UPDATE_INTERVAL_MS + 10)
+        QtTest.QTest.qWait(self.widget.BC_UPDATE_INTERVAL_MS * 3)
 
         self.assertEqual(len(signal_spy), 0)
         self.assertEqual(self.widget.brightness_value_label.text(), "1.20")

@@ -326,6 +326,10 @@ def test_run_all_enabled_once_an_image_is_open(window, tmp_path):
     paths = generate_images(tmp_path / "images", [2], 32)
     widget.import_image_folder(str(tmp_path / "images"), load=False)
     widget.load_file(paths[2][0])
+    # A fresh image is unconfirmed, so Auto Run stays off until the
+    # operator answers "has a target".
+    assert widget.actions.run_all_images.isEnabled() is False
+    widget.set_target_presence("confirmed")
 
     assert widget.auto_labeling_widget.isVisible() is True
     assert widget.actions.run_all_images.isEnabled() is True
@@ -336,6 +340,7 @@ def test_ai_panel_toggle_keeps_run_all_in_sync(window, tmp_path):
     paths = generate_images(tmp_path / "images", [2], 32)
     widget.import_image_folder(str(tmp_path / "images"), load=False)
     widget.load_file(paths[2][0])
+    widget.set_target_presence("confirmed")
     widget.toggle_auto_labeling_widget()
     assert widget.auto_labeling_widget.isVisible() is False
     assert widget.actions.run_all_images.isEnabled() is False
@@ -386,6 +391,7 @@ def test_run_all_disabled_after_closing_file(window, tmp_path):
     paths = generate_images(tmp_path / "images", [2], 32)
     widget.import_image_folder(str(tmp_path / "images"), load=False)
     widget.load_file(paths[2][0])
+    widget.set_target_presence("confirmed")
     assert widget.actions.run_all_images.isEnabled()
 
     widget.close_file()
