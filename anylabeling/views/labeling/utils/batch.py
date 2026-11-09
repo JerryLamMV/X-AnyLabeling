@@ -29,7 +29,12 @@ from anylabeling.services.auto_labeling import (
     _SKIP_DET_MODELS,
 )
 from anylabeling.views.labeling.logger import logger
-from anylabeling.views.labeling.schema import IMAGE_TAGS_FIELD
+from anylabeling.views.labeling.schema import (
+    IMAGE_TAGS_FIELD,
+    TARGET_PRESENCE_FIELD,
+    TARGET_PRESENCE_UNCONFIRMED,
+    normalize_target_presence,
+)
 from anylabeling.views.labeling.shape import Shape
 from anylabeling.views.labeling.utils._io import io_open
 from anylabeling.views.labeling.utils.image_tags import normalize_image_tags
@@ -306,6 +311,49 @@ class TextInputDialog(QDialog):
 def get_image_size(image_path):
     with Image.open(image_path) as img:
         return img.size
+
+
+def label_file_for_image(self, image_file):
+    """Return the label path batch would read or write for ``image_file``."""
+    label_file = osp.splitext(image_file)[0] + ".json"
+    if getattr(self, "output_dir", None):
+        label_file = osp.join(self.output_dir, osp.basename(label_file))
+    return label_file
+
+
+def find_unconfirmed_images(self, image_files):
+    """List the images batch must not process yet.
+
+    An image is confirmed when its label file records a human answer of
+    ``confirmed`` or ``absent``; a missing file, a missing/unknown value
+    and an unreadable file all mean nobody has answered. The file's own
+    state wins over any stale copy next to the image, because the label
+    path batch reads and writes is the one that decides.
+
+    Raises:
+        ValueError: if a label file exists but cannot be parsed; that is a
+            broken file to report, not an implicit confirmation.
+    """
+    unconfirmed = []
+    for image_file in image_files:
+        label_file = label_file_for_image(self, image_file)
+        if not osp.exists(label_file):
+            unconfirmed.append(image_file)
+            continue
+        try:
+            with io_open(label_file, "r") as stream:
+                data = json.load(stream)
+        except (OSError, ValueError) as error:
+            # A broken file is reported, never treated as an implicit answer.
+            raise ValueError(f"{label_file}: {error}") from error
+        if not isinstance(data, dict):
+            raise ValueError(f"{label_file}: not a JSON object")
+        if (
+            normalize_target_presence(data.get(TARGET_PRESENCE_FIELD))
+            == TARGET_PRESENCE_UNCONFIRMED
+        ):
+            unconfirmed.append(image_file)
+    return unconfirmed
 
 
 def load_existing_shapes(image_file):
@@ -937,6 +985,43 @@ def run_all_images(self):
                 ),
             )
             return
+
+    # Only what is actually about to be processed has to carry a human
+    # answer; images outside the range are the operator's business. The
+    # range itself is still described by the start/end indexes below, so
+    # this list is used for the check only.
+    candidates = (
+        task_images
+        if task_images is not None
+        else list(
+            self.image_list[
+                response.from_input.value() - 1 : response.to_input.value()
+            ]
+        )
+    )
+    try:
+        unconfirmed = find_unconfirmed_images(self, candidates)
+    except (OSError, ValueError) as error:
+        QtWidgets.QMessageBox.warning(
+            self,
+            self.tr("Auto Run"),
+            self.tr("Unable to read annotation status: %s") % error,
+        )
+        logger.error(f"Failed to read annotation status: {error}")
+        return
+    if unconfirmed:
+        names = "\n".join(osp.basename(image) for image in unconfirmed)
+        QtWidgets.QMessageBox.warning(
+            self,
+            self.tr("Auto Run"),
+            self.tr(
+                "The following images have no confirmed target state yet. "
+                'Choose "Target present" or "No target" for each of them '
+                "first:\n%s"
+            )
+            % names,
+        )
+        return
 
     self._batch_image_list = task_images
     logger.info("Start running all images...")
