@@ -169,73 +169,69 @@ DRAWING_ACTION_NAMES = (
 DIGIT_ACTION_NAMES = tuple(f"digit_shortcut_{i}" for i in range(10))
 
 
-def test_unconfirmed_disables_every_creation_entry(window, tmp_path):
+@pytest.mark.parametrize("status", ["unconfirmed", "absent", "confirmed"])
+def test_every_target_state_allows_creation_entries(window, tmp_path, status):
     widget = window.labeling_widget.view
     path = str(tmp_path / "image.png")
     Image.new("RGB", (64, 64)).save(path)
     assert widget.load_file(path)
-
-    for name in DRAWING_ACTION_NAMES + DIGIT_ACTION_NAMES:
-        assert not getattr(widget.actions, name).isEnabled(), name
-    # Only creation is gated: quality checks and the edit state stay as they
-    # were, and the canvas is in edit mode rather than locked.
-    assert widget.canvas.editing()
-    assert widget.actions.toggle_annotation_checked.isEnabled()
-
-
-@pytest.mark.parametrize("status", ["absent", "confirmed"])
-def test_confirmed_states_restore_creation_entry(window, tmp_path, status):
-    widget = window.labeling_widget.view
-    path = str(tmp_path / "image.png")
-    Image.new("RGB", (64, 64)).save(path)
-    assert widget.load_file(path)
-
     widget.set_target_presence(status)
 
     for name in DRAWING_ACTION_NAMES + DIGIT_ACTION_NAMES:
         assert getattr(widget.actions, name).isEnabled(), name
-
-
-@pytest.mark.parametrize(
-    "enter",
-    [
-        lambda widget: widget.toggle_draw_mode(
-            edit=False, create_mode="rectangle"
-        ),
-        lambda widget: widget.create_digit_mode(0),
-        lambda widget: widget.toggle_brush_polygon_mode(),
-        lambda widget: widget.toggle_magic_wand_mode(),
-        lambda widget: widget.toggle_draw_mode(edit=False, create_mode="line"),
-    ],
-    ids=["toggle_draw_mode", "digit", "brush", "magic_wand", "line"],
-)
-def test_unconfirmed_blocks_every_drawing_entry_point(
-    window, tmp_path, enter
-):
-    widget = window.labeling_widget.view
-    path = str(tmp_path / "image.png")
-    Image.new("RGB", (64, 64)).save(path)
-    assert widget.load_file(path)
-
-    enter(widget)
-
     assert widget.canvas.editing()
-    assert widget.canvas.current is None
-    assert not getattr(widget.canvas, "is_brush_mode", False)
-    assert not widget.canvas.is_magic_wand_mode
+    assert widget.actions.toggle_annotation_checked.isEnabled()
 
 
-def test_absent_can_still_start_drawing(window, tmp_path):
+@pytest.mark.parametrize("status", ["unconfirmed", "absent", "confirmed"])
+def test_every_target_state_allows_drawing(window, tmp_path, status):
     widget = window.labeling_widget.view
     path = str(tmp_path / "image.png")
     Image.new("RGB", (64, 64)).save(path)
     assert widget.load_file(path)
-    widget.set_target_presence("absent")
+    widget.set_target_presence(status)
 
     widget.toggle_draw_mode(edit=False, create_mode="rectangle")
 
     assert widget.canvas.drawing()
     assert widget.canvas.create_mode == "rectangle"
+
+
+def test_target_state_change_does_not_cancel_drawing(window, tmp_path):
+    widget = window.labeling_widget.view
+    path = str(tmp_path / "image.png")
+    Image.new("RGB", (64, 64)).save(path)
+    assert widget.load_file(path)
+    widget.toggle_draw_mode(edit=False, create_mode="rectangle")
+    assert widget.canvas.drawing()
+
+    widget.set_target_presence("absent")
+    assert widget.canvas.drawing()
+    widget.set_target_presence("confirmed")
+    assert widget.canvas.drawing()
+
+
+@pytest.mark.parametrize(
+    "enter",
+    [
+        lambda widget: widget.create_digit_mode(0),
+        lambda widget: widget.toggle_brush_polygon_mode(),
+        lambda widget: widget.toggle_magic_wand_mode(),
+    ],
+    ids=["digit", "brush", "magic_wand"],
+)
+def test_unconfirmed_allows_special_drawing_entries(window, tmp_path, enter):
+    widget = window.labeling_widget.view
+    path = str(tmp_path / "image.png")
+    Image.new("RGB", (64, 64)).save(path)
+    assert widget.load_file(path)
+    widget.drawing_digit_shortcuts = {
+        0: {"label": "object", "mode": "rectangle"}
+    }
+
+    enter(widget)
+
+    assert widget.canvas.drawing()
 
 
 def test_switching_images_never_inherits_drawing_state(window, tmp_path):
@@ -257,7 +253,7 @@ def test_switching_images_never_inherits_drawing_state(window, tmp_path):
     assert widget.canvas.current is None
 
 
-def test_unconfirmed_blocks_auto_labeling_entries(window, tmp_path, monkeypatch):
+def test_unconfirmed_allows_auto_labeling_entries(window, tmp_path, monkeypatch):
     widget = window.labeling_widget.view
     path = str(tmp_path / "image.png")
     Image.new("RGB", (64, 64)).save(path)
@@ -269,26 +265,31 @@ def test_unconfirmed_blocks_auto_labeling_entries(window, tmp_path, monkeypatch)
         auto.model_manager, "predict_shapes_threading", predict
     )
     monkeypatch.setattr(auto.model_manager, "set_auto_labeling_marks", marks)
+    auto.edit_text = Mock(text=Mock(return_value="person"))
+    auto._amg_warning_confirmed = True
 
-    auto.set_auto_labeling_mode(AutoLabelingMode.ADD)
+    auto.set_auto_labeling_mode(
+        AutoLabelingMode.ADD, AutoLabelingMode.POINT
+    )
     auto.run_prediction()
     auto.run_vl_prediction()
     auto.on_segment_everything_clicked()
 
-    assert predict.call_count == 0
-    assert marks.call_count == 0
-    assert auto.auto_labeling_mode == AutoLabelingMode.NONE
-    assert widget.canvas.editing()
+    assert predict.call_count == 3
+    assert marks.call_count == 2
+    assert auto.auto_labeling_mode.edit_mode == AutoLabelingMode.ADD
+    assert auto.auto_labeling_mode.shape_type == AutoLabelingMode.POINT
 
 
-def test_confirmed_allows_auto_labeling_prediction(
-    window, tmp_path, monkeypatch
+@pytest.mark.parametrize("status", ["unconfirmed", "absent", "confirmed"])
+def test_target_state_does_not_gate_auto_labeling_prediction(
+    window, tmp_path, monkeypatch, status
 ):
     widget = window.labeling_widget.view
     path = str(tmp_path / "image.png")
     Image.new("RGB", (64, 64)).save(path)
     assert widget.load_file(path)
-    widget.set_target_presence("confirmed")
+    widget.set_target_presence(status)
     auto = widget.auto_labeling_widget
     predict = Mock()
     monkeypatch.setattr(
@@ -300,37 +301,30 @@ def test_confirmed_allows_auto_labeling_prediction(
     assert predict.call_count == 1
 
 
-def test_set_clean_does_not_re_enable_gated_creation(window, tmp_path):
-    """Saving anything must not hand back a creation entry.
+def test_segment_everything_without_image_is_a_noop(window):
+    widget = window.labeling_widget.view
+    auto = widget.auto_labeling_widget
+    auto.model_manager.set_auto_labeling_marks = Mock()
 
-    ``set_clean()`` re-enables the whole drawing toolbar. A quality-status
-    click on an unconfirmed image saves and calls it, which used to reopen
-    drawing without an answer.
-    """
+    auto.on_segment_everything_clicked()
+
+    auto.model_manager.set_auto_labeling_marks.assert_not_called()
+
+
+def test_saving_keeps_unconfirmed_creation_entries_enabled(window, tmp_path):
     widget = window.labeling_widget.view
     path = str(tmp_path / "image.png")
     Image.new("RGB", (64, 64)).save(path)
     assert widget.load_file(path)
-    assert not widget.actions.create_rectangle_mode.isEnabled()
 
     widget.set_annotation_checked(True)
     assert widget._target_presence() == "unconfirmed"
-    assert not widget.actions.create_rectangle_mode.isEnabled()
-    assert not widget.actions.digit_shortcut_0.isEnabled()
-
-    widget.set_target_presence("confirmed")
     assert widget.actions.create_rectangle_mode.isEnabled()
-
-
-def test_save_action_does_not_re_enable_gated_creation(window, tmp_path):
-    widget = window.labeling_widget.view
-    path = str(tmp_path / "image.png")
-    Image.new("RGB", (64, 64)).save(path)
-    assert widget.load_file(path)
+    assert widget.actions.digit_shortcut_0.isEnabled()
 
     widget._save_file(widget.get_label_file())
 
-    assert not widget.actions.create_rectangle_mode.isEnabled()
+    assert widget.actions.create_rectangle_mode.isEnabled()
 
 
 def test_absent_can_draw_after_saving_state(window, tmp_path):
@@ -370,8 +364,7 @@ def _legacy_with_one_shape(image_path):
     return label_path
 
 
-def test_unconfirmed_blocks_duplicate_and_paste(window, tmp_path):
-    """Duplicating or pasting also creates new annotations."""
+def test_unconfirmed_allows_duplicate_and_paste(window, tmp_path):
     widget = window.labeling_widget.view
     path = str(tmp_path / "image.png")
     Image.new("RGB", (64, 64)).save(path)
@@ -381,23 +374,34 @@ def test_unconfirmed_blocks_duplicate_and_paste(window, tmp_path):
     widget.canvas.select_shapes([widget.canvas.shapes[0]])
     widget.shape_selection_changed([widget.canvas.shapes[0]])
 
+    assert widget.actions.duplicate.isEnabled()
+    widget.duplicate_selected_shape()
+    assert len(widget.canvas.shapes) == 2
+
+    widget._copied_shapes = [widget.canvas.shapes[0].copy()]
+    widget.toggle_system_clipboard(False)
+    assert widget.actions.paste.isEnabled()
+    widget.paste_selected_shape()
+    assert len(widget.canvas.shapes) == 3
+    assert widget.actions.delete.isEnabled()
+
+
+def test_duplicate_and_paste_keep_their_normal_preconditions(window, tmp_path):
+    widget = window.labeling_widget.view
+    path = str(tmp_path / "image.png")
+    Image.new("RGB", (64, 64)).save(path)
+    _legacy_with_one_shape(path)
+    assert widget.load_file(path)
+
     assert not widget.actions.duplicate.isEnabled()
     widget.duplicate_selected_shape()
     assert len(widget.canvas.shapes) == 1
 
-    widget._copied_shapes = [widget.canvas.shapes[0].copy()]
+    widget._copied_shapes = []
     widget.toggle_system_clipboard(False)
     assert not widget.actions.paste.isEnabled()
     widget.paste_selected_shape()
     assert len(widget.canvas.shapes) == 1
-
-    # Existing shapes stay fully editable and deletable while unconfirmed.
-    assert widget.actions.delete.isEnabled()
-
-    widget.set_target_presence("confirmed")
-    widget.shape_selection_changed([widget.canvas.shapes[0]])
-    assert widget.actions.duplicate.isEnabled()
-    assert widget.actions.paste.isEnabled()
 
 
 def test_returning_to_edit_keeps_duplicate_and_paste_preconditions(
@@ -418,12 +422,8 @@ def test_returning_to_edit_keeps_duplicate_and_paste_preconditions(
     assert not widget.actions.duplicate.isEnabled()
 
 
-def test_unconfirmed_does_not_lock_the_window(window, tmp_path):
-    """The gate must never trap the operator.
-
-    Returning to edit, re-selecting an image, saving, and closing all stay
-    available, and the gate re-arms as soon as the answer is given.
-    """
+def test_unconfirmed_keeps_navigation_and_editing_available(window, tmp_path):
+    """Target metadata does not lock drawing, navigation or editing."""
     widget = window.labeling_widget.view
     path = str(tmp_path / "image.png")
     Image.new("RGB", (64, 64)).save(path)

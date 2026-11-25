@@ -19,7 +19,6 @@ from PyQt6.QtWidgets import (
     QApplication,
 )
 
-from anylabeling.app_info import __version__
 from anylabeling.views.labeling.utils.theme import get_theme
 from anylabeling.services.auto_labeling import (
     _BATCH_PROCESSING_AUTO_GRID_MODELS,
@@ -31,9 +30,7 @@ from anylabeling.services.auto_labeling import (
 from anylabeling.views.labeling.logger import logger
 from anylabeling.views.labeling.schema import (
     IMAGE_TAGS_FIELD,
-    TARGET_PRESENCE_FIELD,
-    TARGET_PRESENCE_UNCONFIRMED,
-    normalize_target_presence,
+    create_xlabel_template,
 )
 from anylabeling.views.labeling.shape import Shape
 from anylabeling.views.labeling.utils._io import io_open
@@ -321,42 +318,28 @@ def label_file_for_image(self, image_file):
     return label_file
 
 
-def find_unconfirmed_images(self, image_files):
-    """List the images batch must not process yet.
+def validate_existing_label_files(self, image_files):
+    """Check that existing label files can be safely updated.
 
-    An image is confirmed when its label file records a human answer of
-    ``confirmed`` or ``absent``; a missing file, a missing/unknown value
-    and an unreadable file all mean nobody has answered. The file's own
-    state wins over any stale copy next to the image, because the label
-    path batch reads and writes is the one that decides.
-
-    Raises:
-        ValueError: if a label file exists but cannot be parsed; that is a
-            broken file to report, not an implicit confirmation.
+    Missing files are created after inference. Existing malformed files are
+    rejected before the model runs so their annotations are not lost.
     """
-    unconfirmed = []
     for image_file in image_files:
         label_file = label_file_for_image(self, image_file)
         if not osp.exists(label_file):
-            unconfirmed.append(image_file)
             continue
         try:
             with io_open(label_file, "r") as stream:
                 data = json.load(stream)
         except (OSError, ValueError) as error:
-            # A broken file is reported, never treated as an implicit answer.
             raise ValueError(f"{label_file}: {error}") from error
         if not isinstance(data, dict):
             raise ValueError(f"{label_file}: not a JSON object")
-        if (
-            normalize_target_presence(data.get(TARGET_PRESENCE_FIELD))
-            == TARGET_PRESENCE_UNCONFIRMED
-        ):
-            unconfirmed.append(image_file)
-    return unconfirmed
+        if not isinstance(data.get("shapes", []), list):
+            raise ValueError(f"{label_file}: shapes must be a list")
 
 
-def load_existing_shapes(image_file):
+def load_existing_shapes(self, image_file):
     """
     Loads existing shapes from the JSON file for skip detection.
 
@@ -367,7 +350,7 @@ def load_existing_shapes(image_file):
         list: A list of Shape objects loaded from the JSON file, or None if
               the file does not exist or contains no shapes.
     """
-    label_file = osp.splitext(image_file)[0] + ".json"
+    label_file = label_file_for_image(self, image_file)
     if not osp.exists(label_file):
         return None
 
@@ -478,9 +461,10 @@ def save_auto_labeling_result(self, image_file, auto_labeling_result):
             with io_open(label_file, "r") as f:
                 data = json.load(f)
 
+            shapes = data.setdefault("shapes", [])
             if replace:
                 if (
-                    data["shapes"] != new_shapes
+                    shapes != new_shapes
                     or data.get("description", "") != new_description
                 ):
                     data["checked"] = False
@@ -489,7 +473,7 @@ def save_auto_labeling_result(self, image_file, auto_labeling_result):
             else:
                 if new_shapes or new_description:
                     data["checked"] = False
-                data["shapes"].extend(new_shapes)
+                shapes.extend(new_shapes)
                 if "description" in data:
                     data["description"] += new_description
                 else:
@@ -505,16 +489,13 @@ def save_auto_labeling_result(self, image_file, auto_labeling_result):
             image_path = osp.basename(image_file)
             image_width, image_height = get_image_size(image_file)
 
-            data = {
-                "version": __version__,
-                "flags": {},
-                "checked": False,
-                "shapes": new_shapes,
-                "imagePath": image_path,
-                "imageHeight": image_height,
-                "imageWidth": image_width,
-                "description": new_description,
-            }
+            data = create_xlabel_template(
+                shapes=new_shapes,
+                image_path=image_path,
+                image_height=image_height,
+                image_width=image_width,
+            )
+            data["description"] = new_description
             if new_tags is not None:
                 data[IMAGE_TAGS_FIELD] = normalize_image_tags(
                     new_tags, f"auto labeling result for {image_file}"
@@ -536,6 +517,7 @@ def save_auto_labeling_result(self, image_file, auto_labeling_result):
         logger.error(
             f"Failed to save auto labeling result for image file '{image_file}': {str(e)}"
         )
+        raise
 
 
 class BatchProcessingThread(QThread):
@@ -593,7 +575,7 @@ class BatchProcessingThread(QThread):
                         self.model_type in _SKIP_DET_MODELS
                         and self.skip_detection
                     ):
-                        existing_shapes = load_existing_shapes(image_file)
+                        existing_shapes = load_existing_shapes(self.app, image_file)
                     result = self.app.auto_labeling_widget.model_manager.predict_shapes(
                         self.app.image,
                         image_file,
@@ -733,7 +715,7 @@ def process_next_image(self, progress_dialog, batch=True):
                     model_type in _SKIP_DET_MODELS
                     and self.auto_labeling_widget.button_skip_detection.isChecked()
                 ):
-                    existing_shapes = load_existing_shapes(image_file)
+                    existing_shapes = load_existing_shapes(self, image_file)
 
                 auto_labeling_result = (
                     self.auto_labeling_widget.model_manager.predict_shapes(
@@ -986,10 +968,8 @@ def run_all_images(self):
             )
             return
 
-    # Only what is actually about to be processed has to carry a human
-    # answer; images outside the range are the operator's business. The
-    # range itself is still described by the start/end indexes below, so
-    # this list is used for the check only.
+    # Missing labels are created by inference. Existing labels must still be
+    # valid JSON objects before batch results can update them.
     candidates = (
         task_images
         if task_images is not None
@@ -1000,7 +980,7 @@ def run_all_images(self):
         )
     )
     try:
-        unconfirmed = find_unconfirmed_images(self, candidates)
+        validate_existing_label_files(self, candidates)
     except (OSError, ValueError) as error:
         QtWidgets.QMessageBox.warning(
             self,
@@ -1008,19 +988,6 @@ def run_all_images(self):
             self.tr("Unable to read annotation status: %s") % error,
         )
         logger.error(f"Failed to read annotation status: {error}")
-        return
-    if unconfirmed:
-        names = "\n".join(osp.basename(image) for image in unconfirmed)
-        QtWidgets.QMessageBox.warning(
-            self,
-            self.tr("Auto Run"),
-            self.tr(
-                "The following images have no confirmed target state yet. "
-                'Choose "Target present" or "No target" for each of them '
-                "first:\n%s"
-            )
-            % names,
-        )
         return
 
     self._batch_image_list = task_images

@@ -854,8 +854,8 @@ Example: person.car.bicycle</source>
       <translation>无目标</translation>
     </message>
     <message>
-      <source>Select whether this image has a target before drawing or running auto-labeling.</source>
-      <translation>在绘制或执行自动标注前，请先选择该图片是否有目标。</translation>
+      <source>Record whether this image has a target. This does not restrict drawing or auto-labeling.</source>
+      <translation>记录该图片是否有目标，不限制绘制或自动标注。</translation>
     </message>
     <message>
       <source>Use this when a target cannot be annotated because of occlusion.</source>
@@ -5329,12 +5329,6 @@ Results have been saved to:
     <message>
       <source>No images to process with the selected skip statuses.</source>
       <translation>按所选状态跳过后，没有可处理的图片。</translation>
-    </message>
-    <message>
-      <source>The following images have no confirmed target state yet. Choose "Target present" or "No target" for each of them first:
-%s</source>
-      <translation>以下图片尚未确认目标状态，请先逐张选择“有目标”或“无目标”：
-%s</translation>
     </message>
   </context>
   <context>

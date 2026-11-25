@@ -3530,10 +3530,9 @@ class LabelingWidget(LabelDialog):
             utils.new_icon("save-check" if self.label_file else "save")
         )
         self.actions.union_selection.setEnabled(False)
-        # A successful save must not reopen drawing on a frame whose target
-        # presence is still unconfirmed: the gate outlives set_clean().
-        for action in self._target_presence_drawing_actions():
+        for action in self._drawing_actions():
             action.setEnabled(self.can_create_annotations())
+        self._sync_duplicate_paste_state()
 
         self.update_progress_title()
 
@@ -3562,9 +3561,8 @@ class LabelingWidget(LabelDialog):
             self.actions.shape_manager.setEnabled(True)
         else:
             self.actions.shape_manager.setEnabled(False)
-        # Auto Run is only usable with an image open, the AI panel
-        # visible, and a confirmed target-presence answer; batch.py indexes
-        # fn_to_index[self.filename] directly.
+        # Auto Run needs an image open and the AI panel visible;
+        # batch.py indexes fn_to_index[self.filename] directly.
         self.actions.run_all_images.setEnabled(
             bool(value)
             and self.auto_labeling_widget.isVisible()
@@ -4312,8 +4310,6 @@ class LabelingWidget(LabelDialog):
         disable_auto_labeling=True,
         preserve_brush_mode=False,
     ):
-        # Entering creation without an answer would let the operator draw on
-        # a frame they have not classified. Returning to edit is always fine.
         if not edit and not self.can_create_annotations():
             self._leave_creation_state()
             self.update_labeling_instruction()
@@ -4340,9 +4336,7 @@ class LabelingWidget(LabelDialog):
         self.canvas.create_mode = create_mode
         self.canvas._brush_drawing = False
         if edit:
-            # Returning to edit must not hand back a creation entry that the
-            # target-presence answer still forbids, and duplicate/paste keep
-            # their own selection/clipboard preconditions.
+            # Duplicate and paste retain their selection/clipboard preconditions.
             self._sync_annotation_creation_state()
         else:
             self.hide_attributes_panel()
@@ -4778,68 +4772,53 @@ class LabelingWidget(LabelDialog):
         )
 
     def can_create_annotations(self):
-        """Whether this image may receive new annotations.
+        """Whether an image is available for new annotations."""
+        return self.filename is not None and not self.image.isNull()
 
-        The operator has to answer "does this image have a target" first.
-        Only creation is gated: viewing, zooming, switching, saving and
-        editing existing shapes stay untouched.
-        """
-        if self.filename is None or self.image.isNull():
-            return False
-        return self._target_presence() != TARGET_PRESENCE_UNCONFIRMED
-
-    def _target_presence_drawing_actions(self):
-        """Every action that starts a new annotation.
-
-        Duplicating and pasting produce new shapes just as drawing does, so
-        they are gated with the drawing toolbar; ``copy`` is not, because
-        it leaves the image untouched.
-        """
-        actions = [getattr(self.actions, name) for name in (
-            "create_mode",
-            "create_brush_polygon_mode",
-            "create_magic_wand_mode",
-            "create_rectangle_mode",
-            "create_cuboid_mode",
-            "create_rotation_mode",
-            "create_quadrilateral_mode",
-            "create_circle_mode",
-            "create_line_mode",
-            "create_point_mode",
-            "create_line_strip_mode",
-            "duplicate",
-            "paste",
-        )]
+    def _drawing_actions(self):
+        """Return the actions that start a new annotation."""
+        actions = [
+            getattr(self.actions, name)
+            for name in (
+                "create_mode",
+                "create_brush_polygon_mode",
+                "create_magic_wand_mode",
+                "create_rectangle_mode",
+                "create_cuboid_mode",
+                "create_rotation_mode",
+                "create_quadrilateral_mode",
+                "create_circle_mode",
+                "create_line_mode",
+                "create_point_mode",
+                "create_line_strip_mode",
+                "duplicate",
+                "paste",
+            )
+        ]
         actions.extend(
             getattr(self.actions, f"digit_shortcut_{i}") for i in range(10)
         )
         return tuple(actions)
 
     def _sync_annotation_creation_state(self):
-        """Keep creation entries in step with the target-presence answer."""
+        """Refresh creation entries without discarding the current mode."""
         if not hasattr(self, "actions"):
             return
         allowed = self.can_create_annotations()
-        for action in self._target_presence_drawing_actions():
+        for action in self._drawing_actions():
             action.setEnabled(allowed)
-        if allowed:
-            # Duplicating and pasting still need their own precondition: a
-            # selection to duplicate, something on the clipboard to paste.
-            self._sync_duplicate_paste_state()
-        if not allowed:
-            self._leave_creation_state()
-        self.canvas.set_annotation_creation_enabled(allowed)
+        self._sync_duplicate_paste_state()
         self._sync_auto_labeling_entry_state()
 
     def _sync_duplicate_paste_state(self):
         """Enable duplicate/paste only when their own inputs are present."""
-        if not self.can_create_annotations():
-            self.actions.duplicate.setEnabled(False)
-            self.actions.paste.setEnabled(False)
-            return
-        self.actions.duplicate.setEnabled(bool(self.canvas.selected_shapes))
+        allowed = self.can_create_annotations()
+        self.actions.duplicate.setEnabled(
+            allowed and bool(self.canvas.selected_shapes)
+        )
         self.actions.paste.setEnabled(
-            bool(self._config["system_clipboard"] or self._copied_shapes)
+            allowed
+            and bool(self._config["system_clipboard"] or self._copied_shapes)
         )
 
     def _leave_creation_state(self):
@@ -4857,12 +4836,9 @@ class LabelingWidget(LabelDialog):
         self.actions.edit_mode.setEnabled(False)
 
     def _sync_auto_labeling_entry_state(self):
-        """Gate the AI panel's prediction entries on the same answer."""
+        """Auto Run requires an open image and a visible AI panel."""
         if not hasattr(self, "auto_labeling_widget"):
             return
-        self.auto_labeling_widget.set_annotation_creation_enabled(
-            self.can_create_annotations()
-        )
         self.actions.run_all_images.setEnabled(
             self.can_create_annotations()
             and self.auto_labeling_widget.isVisible()
@@ -4870,7 +4846,6 @@ class LabelingWidget(LabelDialog):
 
     def _sync_target_presence_state(self):
         self.canvas_adjustment.set_target_presence(self._target_presence())
-        self._sync_annotation_creation_state()
 
     def set_target_presence(self, status):
         """Record the operator's decision about this image having a target.
@@ -6985,6 +6960,7 @@ class LabelingWidget(LabelDialog):
             self.file_list_widget.update()
             return False
 
+        self._leave_creation_state()
         self.reset_state()
         self.canvas.setEnabled(False)
 
@@ -8043,10 +8019,8 @@ class LabelingWidget(LabelDialog):
             self.actions.run_all_images.setEnabled(False)
         else:
             self.auto_labeling_widget.show()
-        # Auto Run also needs an open image (batch.py indexes
-        # fn_to_index[self.filename] without a guard) and a confirmed
-        # target-presence answer, or batch would label frames nobody
-        # classified.
+        # Auto Run needs an open image (batch.py indexes
+        # fn_to_index[self.filename] without a guard) and a visible panel.
         self.actions.run_all_images.setEnabled(
             self.auto_labeling_widget.isVisible()
             and self.can_create_annotations()

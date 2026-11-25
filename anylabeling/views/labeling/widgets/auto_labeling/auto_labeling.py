@@ -1089,23 +1089,8 @@ class AutoLabelingWidget(QWidget):
         else:
             self.clear_auto_labeling_action_requested.emit()
 
-    def set_annotation_creation_enabled(self, enabled):
-        """Allow or forbid prediction entries for the current image.
-
-        Only running predictions and setting a non-NONE mode are gated;
-        ``None`` stays usable so a half-started interaction can always be
-        cleared.
-        """
-        self._annotation_creation_enabled = bool(enabled)
-
-    def can_create_annotations(self):
-        """Whether the owner allows new annotations on this image."""
-        return getattr(self, "_annotation_creation_enabled", True)
-
     def set_auto_labeling_mode(self, edit_mode, shape_type=None):
         """Set auto labeling mode"""
-        if edit_mode is not None and not self.can_create_annotations():
-            edit_mode = None
         if edit_mode is None:
             self.auto_labeling_mode = AutoLabelingMode.NONE
         else:
@@ -1114,8 +1099,6 @@ class AutoLabelingWidget(QWidget):
 
     def run_prediction(self):
         """Run prediction"""
-        if not self.can_create_annotations():
-            return
         if self.parent.filename is not None:
             if (
                 self.button_skip_detection.isChecked()
@@ -1139,7 +1122,7 @@ class AutoLabelingWidget(QWidget):
 
     def on_segment_everything_clicked(self):
         """Trigger prompt-free full-image segmentation."""
-        if not self.can_create_annotations():
+        if self.parent.filename is None:
             return
         if not self._amg_warning_confirmed:
             reply = QMessageBox.warning(
@@ -1161,8 +1144,6 @@ class AutoLabelingWidget(QWidget):
 
     def run_vl_prediction(self):
         """Run visual-language prediction"""
-        if not self.can_create_annotations():
-            return
         if self.parent.filename is not None and self.edit_text:
             self.model_manager.set_auto_labeling_marks([])
             self.model_manager.predict_shapes_threading(
@@ -1488,8 +1469,6 @@ class AutoLabelingWidget(QWidget):
 
     def on_new_marks(self, marks):
         """Handle new marks"""
-        if not self.can_create_annotations():
-            return
         self.model_manager.set_auto_labeling_marks(marks)
         if self.skip_auto_prediction:
             return

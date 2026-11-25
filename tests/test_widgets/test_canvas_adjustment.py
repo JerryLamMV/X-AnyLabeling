@@ -90,9 +90,9 @@ class TestCanvasAdjustmentWidget(unittest.TestCase):
         statuses = set(self.widget.target_presence_buttons)
         self.assertEqual(statuses, {"unconfirmed", "confirmed", "absent"})
 
-    def test_target_presence_tooltips_explain_confirmation(self):
+    def test_target_presence_tooltip_does_not_gate_annotation(self):
         buttons = self.widget.target_presence_buttons
-        self.assertIn("drawing", buttons["confirmed"].toolTip())
+        self.assertIn("does not restrict", buttons["confirmed"].toolTip())
         self.assertIn("occlusion", buttons["absent"].toolTip())
 
     def test_toggle_collapses_to_button_and_restores_content(self):

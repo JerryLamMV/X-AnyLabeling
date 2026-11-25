@@ -216,13 +216,6 @@ class TestBatchRange(unittest.TestCase):
                         patch.object(
                             batch, "BatchRangeDialog", return_value=dialog
                         ),
-                        # These images are synthetic; every one of them is
-                        # already confirmed, so only the range is under test.
-                        patch.object(
-                            batch,
-                            "find_unconfirmed_images",
-                            return_value=[],
-                        ),
                         patch.object(
                             batch,
                             "show_progress_dialog_and_process",
@@ -273,7 +266,7 @@ if __name__ == "__main__":
 
 
 class TestBatchTargetPresenceGate(unittest.TestCase):
-    """Batch auto-labeling must not process unconfirmed images."""
+    """Target metadata does not decide whether batch inference may run."""
 
     @classmethod
     def setUpClass(cls):
@@ -284,6 +277,9 @@ class TestBatchTargetPresenceGate(unittest.TestCase):
     def _widget(self, images, directory):
         manager = Mock()
         manager.loaded_model_config = {"type": "yolo", "model": Mock()}
+        manager.predict_shapes.return_value = AutoLabelingResult(
+            [], description="batch result"
+        )
         return SimpleNamespace(
             may_continue=lambda: True,
             file_list_widget=Mock(),
@@ -301,7 +297,7 @@ class TestBatchTargetPresenceGate(unittest.TestCase):
             tr=lambda text: text,
         )
 
-    def _run(self, widget, first, last, started):
+    def _run(self, widget, first, last):
         dialog = Mock()
         dialog.exec.return_value = QtWidgets.QDialog.DialogCode.Accepted
         dialog.from_input.value.return_value = first
@@ -312,15 +308,21 @@ class TestBatchTargetPresenceGate(unittest.TestCase):
             patch.object(
                 batch,
                 "show_progress_dialog_and_process",
-                side_effect=started,
+                side_effect=lambda app: batch.process_next_image(app, Mock()),
             ),
+            patch.object(
+                batch.BatchProcessingThread,
+                "start",
+                new=batch.BatchProcessingThread.run,
+            ),
+            patch.object(batch, "finish_processing"),
             patch.object(batch.QtWidgets.QMessageBox, "warning") as warning,
             patch.object(batch.QtWidgets.QMessageBox, "information"),
         ):
             batch.run_all_images(widget)
         return warning
 
-    def test_unconfirmed_image_in_range_stops_batch(self):
+    def test_unconfirmed_and_missing_json_images_reach_inference(self):
         with tempfile.TemporaryDirectory() as directory:
             images = [os.path.join(directory, f"{i}.png") for i in range(2)]
             for image in images:
@@ -328,52 +330,121 @@ class TestBatchTargetPresenceGate(unittest.TestCase):
             with open(
                 os.path.splitext(images[0])[0] + ".json", "w"
             ) as stream:
-                json.dump({"target_presence": "confirmed"}, stream)
-            started = Mock()
-            warning = self._run(
-                self._widget(images, directory), 1, 2, started
-            )
+                json.dump({"target_presence": "unconfirmed"}, stream)
+            widget = self._widget(images, directory)
+            warning = self._run(widget, 1, 2)
 
-            started.assert_not_called()
+            manager = widget.auto_labeling_widget.model_manager
+            self.assertEqual(
+                [call.args[1] for call in manager.predict_shapes.call_args_list],
+                images,
+            )
+            warning.assert_not_called()
+            for image in images:
+                with open(os.path.splitext(image)[0] + ".json") as stream:
+                    data = json.load(stream)
+                self.assertEqual(data["target_presence"], "unconfirmed")
+                self.assertEqual(data["description"], "batch result")
+
+    def test_existing_target_state_survives_batch_save(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = os.path.join(directory, "0.png")
+            Image.new("RGB", (8, 8)).save(image)
+            label_path = os.path.splitext(image)[0] + ".json"
+            with open(label_path, "w") as stream:
+                json.dump(
+                    {
+                        "shapes": [],
+                        "checked": True,
+                        "target_presence": "absent",
+                    },
+                    stream,
+                )
+            widget = self._widget([image], directory)
+            warning = self._run(widget, 1, 1)
+
+            warning.assert_not_called()
+            with open(label_path) as stream:
+                data = json.load(stream)
+            self.assertEqual(data["target_presence"], "absent")
+            self.assertEqual(data["checked"], False)
+            self.assertEqual(data["description"], "batch result")
+
+    def test_skip_detection_reads_shapes_from_output_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = os.path.join(directory, "labels")
+            os.mkdir(output)
+            image = os.path.join(directory, "0.png")
+            Image.new("RGB", (8, 8)).save(image)
+            shape_data = {
+                "label": "person",
+                "points": [[1, 1], [6, 1], [6, 6], [1, 6]],
+                "group_id": None,
+                "description": "",
+                "difficult": False,
+                "shape_type": "rectangle",
+                "flags": {},
+            }
+            with open(os.path.join(output, "0.json"), "w") as stream:
+                json.dump({"shapes": [shape_data]}, stream)
+            widget = self._widget([image], output)
+            widget.auto_labeling_widget.button_skip_detection.isChecked = (
+                lambda: True
+            )
+            widget.auto_labeling_widget.model_manager.loaded_model_config[
+                "type"
+            ] = batch._SKIP_DET_MODELS[0]
+
+            existing = batch.load_existing_shapes(widget, image)
+
+            self.assertEqual(len(existing), 1)
+            self.assertEqual(existing[0].label, "person")
+
+    def test_non_list_shapes_are_rejected_before_inference(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = os.path.join(directory, "0.png")
+            Image.new("RGB", (8, 8)).save(image)
+            with open(os.path.splitext(image)[0] + ".json", "w") as stream:
+                json.dump({"shapes": {}}, stream)
+            widget = self._widget([image], directory)
+            warning = self._run(widget, 1, 1)
+
+            widget.auto_labeling_widget.model_manager.predict_shapes.assert_not_called()
             warning.assert_called_once()
-            message = warning.call_args.args[2]
-            self.assertIn("1.png", message)
-            self.assertNotIn("0.png", message)
 
-    def test_confirmed_and_absent_images_run(self):
+    def test_non_object_json_is_rejected_before_inference(self):
         with tempfile.TemporaryDirectory() as directory:
-            images = [os.path.join(directory, f"{i}.png") for i in range(2)]
-            for image in images:
-                Image.new("RGB", (8, 8)).save(image)
-            for image, status in zip(images, ("confirmed", "absent")):
-                with open(
-                    os.path.splitext(image)[0] + ".json", "w"
-                ) as stream:
-                    json.dump({"target_presence": status}, stream)
-            started = Mock()
-            warning = self._run(
-                self._widget(images, directory), 1, 2, started
-            )
+            image = os.path.join(directory, "0.png")
+            Image.new("RGB", (8, 8)).save(image)
+            with open(os.path.splitext(image)[0] + ".json", "w") as stream:
+                json.dump([], stream)
+            widget = self._widget([image], directory)
+            warning = self._run(widget, 1, 1)
 
-            started.assert_called_once()
-            warning.assert_not_called()
+            widget.auto_labeling_widget.model_manager.predict_shapes.assert_not_called()
+            warning.assert_called_once()
 
-    def test_unconfirmed_image_outside_range_does_not_block(self):
+    def test_save_failure_reaches_batch_error_handler(self):
         with tempfile.TemporaryDirectory() as directory:
-            images = [os.path.join(directory, f"{i}.png") for i in range(3)]
-            for image in images:
-                Image.new("RGB", (8, 8)).save(image)
-            with open(
-                os.path.splitext(images[0])[0] + ".json", "w"
-            ) as stream:
-                json.dump({"target_presence": "confirmed"}, stream)
-            started = Mock()
-            warning = self._run(
-                self._widget(images, directory), 1, 1, started
-            )
+            image = os.path.join(directory, "0.png")
+            Image.new("RGB", (8, 8)).save(image)
+            widget = self._widget([image], directory)
+            errors = []
+            finished = []
+            with (
+                patch.object(batch, "get_image_size", side_effect=OSError("disk")),
+                patch.object(batch, "_reset_auto_labeling_tracker"),
+            ):
+                thread = batch.BatchProcessingThread(
+                    widget, [image], 0, "yolo", None, None, False
+                )
+                thread.error_occurred.connect(errors.append)
+                thread.processing_finished.connect(lambda: finished.append(True))
+                thread.run()
 
-            started.assert_called_once()
-            warning.assert_not_called()
+            self.assertEqual(len(errors), 1)
+            self.assertIn("disk", errors[0])
+            self.assertEqual(finished, [])
 
     def test_unreadable_json_reports_read_error(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -381,10 +452,10 @@ class TestBatchTargetPresenceGate(unittest.TestCase):
             Image.new("RGB", (8, 8)).save(image)
             with open(os.path.splitext(image)[0] + ".json", "w") as stream:
                 stream.write("{not json")
-            started = Mock()
-            warning = self._run(self._widget([image], directory), 1, 1, started)
+            widget = self._widget([image], directory)
+            warning = self._run(widget, 1, 1)
 
-            started.assert_not_called()
+            widget.auto_labeling_widget.model_manager.predict_shapes.assert_not_called()
             warning.assert_called_once()
             message = warning.call_args.args[2]
             self.assertIn("Unable to read annotation status", message)

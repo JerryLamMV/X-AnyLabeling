@@ -369,8 +369,8 @@ class CanvasAdjustmentWidget(QtWidgets.QWidget):
         self._target_presence_group = QtWidgets.QButtonGroup(self)
         self._target_presence_group.setExclusive(True)
         target_tooltip = self.tr(
-            "Select whether this image has a target before drawing or "
-            "running auto-labeling."
+            "Record whether this image has a target. This does not restrict "
+            "drawing or auto-labeling."
         )
         for status, text, name, tooltip in (
             (
