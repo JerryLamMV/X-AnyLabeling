@@ -221,3 +221,53 @@ class TestLocateAnythingFailureSafety(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLocateAnythingMalformedPoints(unittest.TestCase):
+    def setUp(self):
+        self.server = _make_server()
+        self.image_path = __file__
+
+    def _predict_with_points(self, points):
+        response = Mock()
+        response.raise_for_status.return_value = None
+        response.json.return_value = {
+            "data": {
+                "shapes": [
+                    {"label": "object", "shape_type": "rectangle", "points": points}
+                ]
+            }
+        }
+        with patch(
+            "anylabeling.services.auto_labeling.remote_server.requests.post",
+            return_value=response,
+        ):
+            return self.server.predict_shapes(
+                object(), self.image_path, text_prompt="red aircraft"
+            )
+
+    def test_null_coordinate_is_rejected(self):
+        result = self._predict_with_points(
+            [[None, 2.0], [3.0, 2.0], [3.0, 4.0], [1.0, 4.0]]
+        )
+        self.assertEqual(result.shapes, [])
+        self.assertFalse(result.replace)
+
+    def test_string_coordinate_is_rejected(self):
+        result = self._predict_with_points(
+            [["x", 2.0], [3.0, 2.0], [3.0, 4.0], [1.0, 4.0]]
+        )
+        self.assertEqual(result.shapes, [])
+        self.assertFalse(result.replace)
+
+    def test_nested_dict_coordinate_is_rejected(self):
+        result = self._predict_with_points(
+            [[{"v": 1}, 2.0], [3.0, 2.0], [3.0, 4.0], [1.0, 4.0]]
+        )
+        self.assertEqual(result.shapes, [])
+        self.assertFalse(result.replace)
+
+    def test_points_not_a_list_is_rejected(self):
+        result = self._predict_with_points("not-a-list")
+        self.assertEqual(result.shapes, [])
+        self.assertFalse(result.replace)
