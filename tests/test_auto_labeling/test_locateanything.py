@@ -72,7 +72,11 @@ def _make_widget(current_model_id="locateanything", prompt=""):
     widget.initial_preserve_annotations_state = False
     widget.edit_text.setText(prompt)
     widget.edit_text.setPlaceholderText("Enter text prompt")
-    widget.parent = SimpleNamespace(filename="image.jpg", image=object())
+    widget.parent = SimpleNamespace(
+        filename="image.jpg",
+        image=object(),
+        new_shapes_from_auto_labeling=Mock(),
+    )
     widget.model_status_label.setText("")
     # __init__ normally makes this checkable (auto_labeling.py:400); the
     # harness loads the .ui only, so mirror that one property here.
@@ -177,3 +181,36 @@ def test_completion_status_ignores_other_models():
     )
 
     assert widget.model_status_label.text() == ""
+
+
+def test_stale_result_is_not_reported_after_switching_models():
+    """A run interrupted by a model switch must not report an old count."""
+    from anylabeling.services.auto_labeling.types import AutoLabelingResult
+
+    widget = _make_widget()
+    old = AutoLabelingResult([Mock()], replace=False)
+    AutoLabelingWidget._remember_locateanything_result(widget, old)
+
+    # User switches to another remote model: completion must not fire, and
+    # the remembered result must not survive the switch.
+    widget.model_manager.get_remote_server_current_model_id.return_value = "yolo11n"
+    AutoLabelingWidget._report_locateanything_completion(widget)
+
+    assert getattr(widget, "_last_locateanything_result", None) is None
+
+
+def test_failed_run_does_not_report_previous_count():
+    from anylabeling.services.auto_labeling.types import AutoLabelingResult
+
+    widget = _make_widget()
+    AutoLabelingWidget._remember_locateanything_result(
+        widget, AutoLabelingResult([Mock(), Mock()], replace=False)
+    )
+    AutoLabelingWidget._report_locateanything_completion(widget)
+    assert widget.model_status_label.text() == "Added 2 annotation(s)."
+
+    # Next run fails before producing a result: no new status, no stale count.
+    widget.model_status_label.setText("Inferencing AI model. Please wait...")
+    AutoLabelingWidget._report_locateanything_completion(widget)
+
+    assert widget.model_status_label.text() == "Inferencing AI model. Please wait..."

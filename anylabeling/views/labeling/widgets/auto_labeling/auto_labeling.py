@@ -1275,12 +1275,10 @@ class AutoLabelingWidget(QWidget):
 
     def _report_locateanything_completion(self):
         """Report the count of shapes the last grounding run added."""
-        if not self._is_locateanything_model():
-            return
         result = getattr(self, "_last_locateanything_result", None)
-        if result is None:
-            return
         self._last_locateanything_result = None
+        if result is None or not self._is_locateanything_model():
+            return
         self.on_locateanything_result(result)
 
     def on_locateanything_result(self, auto_labeling_result):
