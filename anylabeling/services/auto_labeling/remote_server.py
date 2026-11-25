@@ -113,6 +113,9 @@ class RemoteServer(Model):
         """
         if self.current_model_id is None:
             return "default"
+        if self.current_model_id == "locateanything":
+            # Single-image grounding only for the first release.
+            return None
         model_info = self.models_info.get(self.current_model_id, {})
 
         available_tasks = model_info.get("available_tasks", [])
@@ -253,10 +256,16 @@ class RemoteServer(Model):
             logger.debug(f"Remote server prediction result: {log_result}")
 
             data = result.get("data", {})
+            locateanything = self.current_model_id == "locateanything"
             shapes = []
             for shape_data in data.get("shapes", []):
+                label = shape_data["label"]
+                if locateanything and text_prompt:
+                    # Grounding results always carry the user's phrase, so a
+                    # single request cannot introduce unpredictable labels.
+                    label = text_prompt
                 shape = Shape(
-                    label=shape_data["label"],
+                    label=label,
                     shape_type=shape_data["shape_type"],
                     attributes=shape_data.get("attributes", {}),
                     description=shape_data.get("description", None),
@@ -292,7 +301,11 @@ class RemoteServer(Model):
                 logger.info(f"Exported remote result images: {output_dir}")
 
             replace = data.get("replace")
-            if replace is None:
+            if locateanything:
+                # Appending is the documented contract for this workflow, even
+                # when an older server omits or contradicts the flag.
+                replace = False
+            elif replace is None:
                 replace = self.replace
 
             return AutoLabelingResult(
