@@ -238,6 +238,11 @@ Review the prompt before generating.</source>
       <translation>未找到匹配目标。</translation>
     </message>
     <message>
+      <location filename="../../views/labeling/widgets/auto_labeling/auto_labeling.py" line="1980" />
+      <source>Grounding task not advertised by the server.</source>
+      <translation>服务器未提供 Grounding 任务。</translation>
+    </message>
+    <message>
       <location filename="../../views/labeling/widgets/auto_labeling/auto_labeling.py" line="252" />
       <source>Output</source>
       <translation>输出</translation>
