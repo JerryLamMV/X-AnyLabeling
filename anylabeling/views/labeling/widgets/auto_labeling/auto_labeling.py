@@ -142,6 +142,8 @@ class AutoLabelingWidget(QWidget):
         self._update_model_selection_scroll_area_height()
 
         self.skip_auto_prediction = False
+        self._locateanything_ui_active = False
+        self._last_locateanything_result = None
         self.model_manager = ModelManager()
         self.model_manager.new_model_status.connect(self.on_new_model_status)
         self.new_model_selected.connect(self.model_manager.load_model)
@@ -1969,6 +1971,25 @@ class AutoLabelingWidget(QWidget):
 
         if self._is_locateanything_model():
             self._apply_locateanything_task_ui()
+        elif self._locateanything_ui_active:
+            self._release_locateanything_task_ui()
+
+    def _release_locateanything_task_ui(self):
+        """Undo the LocateAnything lock when switching to another model."""
+        self._locateanything_ui_active = False
+        self.toggle_preserve_existing_annotations.blockSignals(True)
+        self.toggle_preserve_existing_annotations.setChecked(False)
+        self.toggle_preserve_existing_annotations.blockSignals(False)
+        self.toggle_preserve_existing_annotations.setText(
+            self.tr("Replace (On)")
+        )
+        # update_task_widgets() hid it for LocateAnything; other remote models
+        # that declare this widget need it visible again.
+        self.toggle_preserve_existing_annotations.show()
+        self.initial_preserve_annotations_state = False
+        self.model_manager.set_auto_labeling_preserve_existing_annotations_state(
+            False
+        )
 
     def _is_locateanything_model(self):
         """Return whether the loaded remote model is LocateAnything."""
@@ -2001,6 +2022,7 @@ class AutoLabelingWidget(QWidget):
         )
         self.toggle_preserve_existing_annotations.hide()
         self.initial_preserve_annotations_state = True
+        self._locateanything_ui_active = True
         self.model_manager.set_auto_labeling_preserve_existing_annotations_state(
             True
         )

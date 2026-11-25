@@ -70,6 +70,7 @@ def _make_widget(current_model_id="locateanything", prompt=""):
     manager.get_remote_server_current_model_id.return_value = current_model_id
     widget.model_manager = manager
     widget.initial_preserve_annotations_state = False
+    widget._locateanything_ui_active = False
     widget.edit_text.setText(prompt)
     widget.edit_text.setPlaceholderText("Enter text prompt")
     widget.parent = SimpleNamespace(
@@ -214,3 +215,24 @@ def test_failed_run_does_not_report_previous_count():
     AutoLabelingWidget._report_locateanything_completion(widget)
 
     assert widget.model_status_label.text() == "Inferencing AI model. Please wait..."
+
+
+def test_preserve_toggle_is_restored_when_switching_away():
+    """Locking the toggle for LocateAnything must not leak into other models."""
+    widget = _make_widget()
+    widget.toggle_preserve_existing_annotations.blockSignals(False)
+
+    AutoLabelingWidget.update_task_mode_ui(widget, list(OTHER_TASKS))
+    assert widget.toggle_preserve_existing_annotations.isChecked()
+
+    # Switch to a different remote model: the toggle must be visible again
+    # and back to the user's own (unchecked = replace) preference.
+    widget.model_manager.get_remote_server_current_model_id.return_value = "yolo11n"
+    widget.model_manager.set_auto_labeling_preserve_existing_annotations_state.reset_mock()
+    AutoLabelingWidget.update_task_mode_ui(widget, list(OTHER_TASKS))
+
+    assert not widget.toggle_preserve_existing_annotations.isHidden()
+    assert not widget.toggle_preserve_existing_annotations.isChecked()
+    widget.model_manager.set_auto_labeling_preserve_existing_annotations_state.assert_called_with(
+        False
+    )
