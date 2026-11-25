@@ -122,3 +122,39 @@ class TestLocateAnythingGrounding(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLocateAnythingCompletionStatus(unittest.TestCase):
+    def setUp(self):
+        self.server = _make_server()
+        self.image_path = __file__
+
+    def _run(self, shapes):
+        response = Mock()
+        response.raise_for_status.return_value = None
+        response.json.return_value = {"data": {"shapes": shapes}}
+        with patch(
+            "anylabeling.services.auto_labeling.remote_server.requests.post",
+            return_value=response,
+        ):
+            return self.server.predict_shapes(
+                object(), self.image_path, text_prompt="red aircraft"
+            )
+
+    def test_added_count_is_reported(self):
+        result = self._run(
+            [
+                _shape("object", [[1.0, 2.0], [30.0, 2.0], [30.0, 40.0], [1.0, 40.0]]),
+                _shape("object", [[5.0, 6.0], [7.0, 6.0], [7.0, 8.0], [5.0, 8.0]]),
+            ]
+        )
+
+        self.assertEqual(len(result.shapes), 2)
+        self.assertEqual(result.description, "")
+
+    def test_empty_result_is_not_an_error(self):
+        result = self._run([])
+
+        self.assertEqual(result.shapes, [])
+        self.assertFalse(result.replace)
+        self.server.on_message.assert_not_called()

@@ -223,6 +223,21 @@ Review the prompt before generating.</source>
   <context>
     <name>AutoLabelingWidget</name>
     <message>
+      <location filename="../../views/labeling/widgets/auto_labeling/auto_labeling.py" line="1160" />
+      <source>Please enter a target description.</source>
+      <translation>请输入目标描述。</translation>
+    </message>
+    <message>
+      <location filename="../../views/labeling/widgets/auto_labeling/auto_labeling.py" line="1256" />
+      <source>Added {count} annotation(s).</source>
+      <translation>已添加 {count} 个标注。</translation>
+    </message>
+    <message>
+      <location filename="../../views/labeling/widgets/auto_labeling/auto_labeling.py" line="1262" />
+      <source>No matching objects found.</source>
+      <translation>未找到匹配目标。</translation>
+    </message>
+    <message>
       <location filename="../../views/labeling/widgets/auto_labeling/auto_labeling.py" line="252" />
       <source>Output</source>
       <translation>输出</translation>

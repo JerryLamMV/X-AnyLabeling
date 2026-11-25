@@ -1,6 +1,7 @@
 import base64
 import cv2
 import json
+import math
 import numpy as np
 import os
 import requests
@@ -257,8 +258,14 @@ class RemoteServer(Model):
 
             data = result.get("data", {})
             locateanything = self.current_model_id == "locateanything"
+            if locateanything and not isinstance(data, dict):
+                raise ValueError("Remote response is missing a data object.")
+            if locateanything and "shapes" not in data:
+                raise ValueError("Remote response is missing a shapes list.")
             shapes = []
             for shape_data in data.get("shapes", []):
+                if locateanything:
+                    self._validate_locateanything_shape(shape_data)
                 label = shape_data["label"]
                 if locateanything and text_prompt:
                     # Grounding results always carry the user's phrase, so a
@@ -318,7 +325,28 @@ class RemoteServer(Model):
         except Exception as e:
             logger.error(f"Remote server error: {e}")
             self.on_message(f"Remote server error: {e}")
-            return AutoLabelingResult([], replace=self.replace)
+            replace = False if self.current_model_id == "locateanything" else self.replace
+            return AutoLabelingResult([], replace=replace)
+
+    @staticmethod
+    def _validate_locateanything_shape(shape_data):
+        """Reject anything that is not a finite four-corner rectangle."""
+        if not isinstance(shape_data, dict):
+            raise ValueError("Remote shape entry is not an object.")
+        if shape_data.get("shape_type") != "rectangle":
+            raise ValueError(
+                "Remote shape is not a rectangle: "
+                f"{shape_data.get('shape_type')!r}"
+            )
+        points = shape_data.get("points")
+        if not isinstance(points, (list, tuple)) or len(points) != 4:
+            raise ValueError("Remote rectangle must have exactly four points.")
+        for point in points:
+            if not isinstance(point, (list, tuple)) or len(point) != 2:
+                raise ValueError("Remote point is not a coordinate pair.")
+            for value in point:
+                if not math.isfinite(float(value)):
+                    raise ValueError("Remote coordinate is not finite.")
 
     @staticmethod
     def _save_artifacts(artifacts, image_path):

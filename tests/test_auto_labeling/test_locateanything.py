@@ -144,3 +144,36 @@ def test_no_open_image_does_not_predict():
     AutoLabelingWidget.run_vl_prediction(widget)
 
     assert not widget.model_manager.predict_shapes_threading.called
+
+
+def test_completion_status_reports_added_count():
+    widget = _make_widget()
+    from anylabeling.services.auto_labeling.types import AutoLabelingResult
+
+    result = AutoLabelingResult([Mock(), Mock()], replace=False)
+
+    AutoLabelingWidget.on_locateanything_result(widget, result)
+
+    assert widget.model_status_label.text() == "Added 2 annotation(s)."
+
+
+def test_completion_status_reports_no_match():
+    widget = _make_widget()
+    from anylabeling.services.auto_labeling.types import AutoLabelingResult
+
+    AutoLabelingWidget.on_locateanything_result(
+        widget, AutoLabelingResult([], replace=False)
+    )
+
+    assert widget.model_status_label.text() == "No matching objects found."
+
+
+def test_completion_status_ignores_other_models():
+    widget = _make_widget(current_model_id="yolo")
+    from anylabeling.services.auto_labeling.types import AutoLabelingResult
+
+    AutoLabelingWidget.on_locateanything_result(
+        widget, AutoLabelingResult([Mock()], replace=False)
+    )
+
+    assert widget.model_status_label.text() == ""

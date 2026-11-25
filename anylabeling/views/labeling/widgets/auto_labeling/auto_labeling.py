@@ -151,9 +151,12 @@ class AutoLabelingWidget(QWidget):
         self.model_manager.model_loaded.connect(self.update_visible_widgets)
         self.model_manager.model_loaded.connect(self.on_new_model_loaded)
         self.model_manager.new_auto_labeling_result.connect(
-            lambda auto_labeling_result: self.parent.new_shapes_from_auto_labeling(
-                auto_labeling_result
-            )
+            self._remember_locateanything_result
+        )
+        # Runs after the canvas has applied the result, so the reported count
+        # matches the annotations the user actually sees.
+        self.model_manager.prediction_finished.connect(
+            self._report_locateanything_completion
         )
         self.model_manager.auto_segmentation_model_selected.connect(
             self.auto_segmentation_requested
@@ -1263,6 +1266,36 @@ class AutoLabelingWidget(QWidget):
     def on_new_model_status(self, status):
         if not self._downloading:
             self.model_status_label.setText(status)
+
+    def _remember_locateanything_result(self, auto_labeling_result):
+        """Apply the result to the canvas and remember it for the status line."""
+        self.parent.new_shapes_from_auto_labeling(auto_labeling_result)
+        if self._is_locateanything_model():
+            self._last_locateanything_result = auto_labeling_result
+
+    def _report_locateanything_completion(self):
+        """Report the count of shapes the last grounding run added."""
+        if not self._is_locateanything_model():
+            return
+        result = getattr(self, "_last_locateanything_result", None)
+        if result is None:
+            return
+        self._last_locateanything_result = None
+        self.on_locateanything_result(result)
+
+    def on_locateanything_result(self, auto_labeling_result):
+        """Report how a LocateAnything grounding run ended."""
+        if not self._is_locateanything_model():
+            return
+        added = len(getattr(auto_labeling_result, "shapes", None) or [])
+        if added:
+            self.model_status_label.setText(
+                self.tr("Added {count} annotation(s).").format(count=added)
+            )
+        else:
+            self.model_status_label.setText(
+                self.tr("No matching objects found.")
+            )
 
     def on_new_model_loaded(self, model_config):
         """Enable model select combobox"""
