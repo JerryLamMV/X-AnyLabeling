@@ -32,6 +32,8 @@ from anylabeling.services.auto_labeling import (
     _AUTO_LABELING_CONF_MODELS,
     _SKIP_DET_MODELS,
     _SKIP_PREDICTION_ON_NEW_MARKS_MODELS,
+    LOCATEANYTHING_MODEL_ID,
+    LOCATEANYTHING_TASK_ID,
 )
 from anylabeling.views.labeling.chatbot.style import ChatbotDialogStyle
 from anylabeling.views.labeling.logger import logger
@@ -1144,6 +1146,23 @@ class AutoLabelingWidget(QWidget):
 
     def run_vl_prediction(self):
         """Run visual-language prediction"""
+        if self._is_locateanything_model():
+            if self.parent.filename is None:
+                return
+            prompt = self.edit_text.text().strip()
+            if not prompt:
+                self.model_status_label.setText(
+                    self.tr("Please enter a target description.")
+                )
+                return
+            self.model_manager.set_auto_labeling_marks([])
+            self.model_manager.predict_shapes_threading(
+                self.parent.image,
+                self.parent.filename,
+                text_prompt=prompt,
+            )
+            return
+
         if self.parent.filename is not None and self.edit_text:
             self.model_manager.set_auto_labeling_marks([])
             self.model_manager.predict_shapes_threading(
@@ -1893,6 +1912,10 @@ class AutoLabelingWidget(QWidget):
 
     def update_task_mode_ui(self, available_tasks):
         """Update task combobox with available tasks"""
+        if self._is_locateanything_model():
+            available_tasks = self._locateanything_grounding_tasks(
+                available_tasks
+            )
 
         self.remote_task_select_combobox.show()
         self.remote_task_select_combobox.blockSignals(True)
@@ -1912,6 +1935,44 @@ class AutoLabelingWidget(QWidget):
         first_task_id = available_tasks[0].get("id")
         self.model_manager.set_task(first_task_id)
         self.update_task_widgets(available_tasks[0])
+
+        if self._is_locateanything_model():
+            self._apply_locateanything_task_ui()
+
+    def _is_locateanything_model(self):
+        """Return whether the loaded remote model is LocateAnything."""
+        try:
+            return (
+                self.model_manager.get_remote_server_current_model_id()
+                == LOCATEANYTHING_MODEL_ID
+            )
+        except Exception:  # noqa
+            return False
+
+    @staticmethod
+    def _locateanything_grounding_tasks(available_tasks):
+        """Restrict LocateAnything to its single-image grounding task."""
+        grounding = [
+            task
+            for task in available_tasks
+            if task.get("id") == LOCATEANYTHING_TASK_ID
+        ]
+        return grounding or list(available_tasks)
+
+    def _apply_locateanything_task_ui(self):
+        """Lock LocateAnything to grounding and always keep annotations."""
+        self.remote_task_select_combobox.hide()
+        self.toggle_preserve_existing_annotations.blockSignals(True)
+        self.toggle_preserve_existing_annotations.setChecked(True)
+        self.toggle_preserve_existing_annotations.blockSignals(False)
+        self.toggle_preserve_existing_annotations.setText(
+            self.tr("Replace (Off)")
+        )
+        self.toggle_preserve_existing_annotations.hide()
+        self.initial_preserve_annotations_state = True
+        self.model_manager.set_auto_labeling_preserve_existing_annotations_state(
+            True
+        )
 
     def update_task_widgets(self, task_info):
         """Update widget visibility based on selected task"""
