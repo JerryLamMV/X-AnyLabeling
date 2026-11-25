@@ -236,3 +236,46 @@ def test_preserve_toggle_is_restored_when_switching_away():
     widget.model_manager.set_auto_labeling_preserve_existing_annotations_state.assert_called_with(
         False
     )
+
+
+def test_missing_grounding_task_does_not_lock_the_ui():
+    """A server without a grounding task must not hide the prompt widgets."""
+    widget = _make_widget()
+    tasks_without_grounding = [
+        t for t in OTHER_TASKS if t["id"] != "grounding"
+    ]
+
+    AutoLabelingWidget.update_task_mode_ui(widget, tasks_without_grounding)
+
+    assert not widget.remote_task_select_combobox.isHidden()
+    assert widget.model_status_label.text() == (
+        "Grounding task not advertised by the server."
+    )
+    assert not widget.edit_text.isHidden()
+
+
+def test_failed_result_does_not_claim_no_match():
+    from anylabeling.services.auto_labeling.types import AutoLabelingResult
+
+    widget = _make_widget()
+    widget.model_status_label.setText("Remote server error: refused")
+
+    failed = AutoLabelingResult([], replace=False)
+    failed.failed = True
+    AutoLabelingWidget.on_locateanything_result(widget, failed)
+
+    assert widget.model_status_label.text() == "Remote server error: refused"
+
+
+def test_result_for_another_image_is_not_counted():
+    from anylabeling.services.auto_labeling.types import AutoLabelingResult
+
+    widget = _make_widget()
+    widget.parent.filename = "current.jpg"
+    other = AutoLabelingResult([Mock(), Mock()], replace=False)
+    other.image_path = "other.jpg"
+
+    AutoLabelingWidget._remember_locateanything_result(widget, other)
+    AutoLabelingWidget._report_locateanything_completion(widget)
+
+    assert widget.model_status_label.text() == ""

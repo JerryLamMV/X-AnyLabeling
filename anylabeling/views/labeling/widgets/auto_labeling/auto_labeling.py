@@ -1272,8 +1272,19 @@ class AutoLabelingWidget(QWidget):
     def _remember_locateanything_result(self, auto_labeling_result):
         """Apply the result to the canvas and remember it for the status line."""
         self.parent.new_shapes_from_auto_labeling(auto_labeling_result)
-        if self._is_locateanything_model():
-            self._last_locateanything_result = auto_labeling_result
+        if not self._is_locateanything_model():
+            return
+        # The canvas drops results for another image; reporting the server's
+        # count would then claim annotations that were never added.
+        result_path = getattr(auto_labeling_result, "image_path", None)
+        parent_path = getattr(self.parent, "filename", None)
+        if result_path and parent_path:
+            if os.path.normpath(os.path.abspath(result_path)) != os.path.normpath(
+                os.path.abspath(parent_path)
+            ):
+                self._last_locateanything_result = None
+                return
+        self._last_locateanything_result = auto_labeling_result
 
     def _report_locateanything_completion(self):
         """Report the count of shapes the last grounding run added."""
@@ -1286,6 +1297,10 @@ class AutoLabelingWidget(QWidget):
     def on_locateanything_result(self, auto_labeling_result):
         """Report how a LocateAnything grounding run ended."""
         if not self._is_locateanything_model():
+            return
+        if getattr(auto_labeling_result, "failed", False):
+            # The server error text is already on the status line; claiming
+            # "no match" here would misreport a failure as a successful run.
             return
         added = len(getattr(auto_labeling_result, "shapes", None) or [])
         if added:
@@ -1945,10 +1960,21 @@ class AutoLabelingWidget(QWidget):
 
     def update_task_mode_ui(self, available_tasks):
         """Update task combobox with available tasks"""
-        if self._is_locateanything_model():
-            available_tasks = self._locateanything_grounding_tasks(
-                available_tasks
+        locateanything = self._is_locateanything_model()
+        grounding_tasks = (
+            self._locateanything_grounding_tasks(available_tasks)
+            if locateanything
+            else None
+        )
+        if locateanything and grounding_tasks is None:
+            # The server does not advertise grounding, so there is no correct
+            # task to lock onto. Leave the picker visible for the user.
+            self.remote_task_select_combobox.show()
+            self.model_status_label.setText(
+                self.tr("Grounding task not advertised by the server.")
             )
+        elif locateanything:
+            available_tasks = grounding_tasks
 
         self.remote_task_select_combobox.show()
         self.remote_task_select_combobox.blockSignals(True)
@@ -1969,7 +1995,7 @@ class AutoLabelingWidget(QWidget):
         self.model_manager.set_task(first_task_id)
         self.update_task_widgets(available_tasks[0])
 
-        if self._is_locateanything_model():
+        if locateanything and grounding_tasks is not None:
             self._apply_locateanything_task_ui()
         elif self._locateanything_ui_active:
             self._release_locateanything_task_ui()
@@ -2003,13 +2029,14 @@ class AutoLabelingWidget(QWidget):
 
     @staticmethod
     def _locateanything_grounding_tasks(available_tasks):
-        """Restrict LocateAnything to its single-image grounding task."""
+        """Return only the grounding task, or None when it is not advertised."""
         grounding = [
             task
             for task in available_tasks
-            if task.get("id") == LOCATEANYTHING_TASK_ID
+            if isinstance(task, dict)
+            and task.get("id") == LOCATEANYTHING_TASK_ID
         ]
-        return grounding or list(available_tasks)
+        return grounding or None
 
     def _apply_locateanything_task_ui(self):
         """Lock LocateAnything to grounding and always keep annotations."""

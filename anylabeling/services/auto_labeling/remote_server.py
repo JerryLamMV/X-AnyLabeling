@@ -49,6 +49,7 @@ class RemoteServer(Model):
         }
 
         self.current_model_id = None
+        self._selected_locateanything = False
         self.timeout = self.config.get("timeout", 30)
         self.models_info = {}
         self.classes = []
@@ -80,6 +81,9 @@ class RemoteServer(Model):
 
     def set_model_id(self, model_id):
         self.current_model_id = model_id
+        # Remembered so early returns (before a model is resolved) still know
+        # to append instead of replacing. Cleared when another model is picked.
+        self._selected_locateanything = model_id == "locateanything"
         model_info = self.models_info.get(model_id, {})
         self.classes = model_info.get("classes", [])
         self.filter_classes = model_info.get("filter_classes")
@@ -162,11 +166,21 @@ class RemoteServer(Model):
         self, image, image_path=None, text_prompt=None, run_tracker=False
     ):
         if image is None:
-            return AutoLabelingResult([], replace=self.replace)
+            return self._empty_result()
 
         if self.current_model_id is None:
             logger.warning("No model selected")
-            return AutoLabelingResult([], replace=self.replace)
+            return self._empty_result()
+
+        if self._is_locateanything() and not (text_prompt or "").strip():
+            # Grounding needs a phrase; do not send a request the server can
+            # only reject.
+            self.on_message(
+                QCoreApplication.translate(
+                    "Model", "Please enter a target description."
+                )
+            )
+            return self._empty_result()
 
         batch_mode = self.get_batch_processing_mode()
         if batch_mode == "video" and text_prompt:
@@ -198,7 +212,7 @@ class RemoteServer(Model):
                 cv_image = qt_img_to_rgb_cv_img(image, image_path)
             except Exception as e:
                 logger.warning(f"Could not process image: {e}")
-                return AutoLabelingResult([], replace=self.replace)
+                return self._empty_result()
 
             cv_image_bgr = cv2.cvtColor(cv_image, cv2.COLOR_RGB2BGR)
             is_success, buffer = cv2.imencode(".png", cv_image_bgr)
@@ -257,7 +271,7 @@ class RemoteServer(Model):
             logger.debug(f"Remote server prediction result: {log_result}")
 
             data = result.get("data", {})
-            locateanything = self.current_model_id == "locateanything"
+            locateanything = self._is_locateanything()
             if locateanything and not isinstance(data, dict):
                 raise ValueError("Remote response is missing a data object.")
             if locateanything and "shapes" not in data:
@@ -266,11 +280,11 @@ class RemoteServer(Model):
             for shape_data in data.get("shapes", []):
                 if locateanything:
                     self._validate_locateanything_shape(shape_data)
-                label = shape_data["label"]
-                if locateanything and text_prompt:
                     # Grounding results always carry the user's phrase, so a
                     # single request cannot introduce unpredictable labels.
                     label = text_prompt
+                else:
+                    label = shape_data["label"]
                 shape = Shape(
                     label=label,
                     shape_type=shape_data["shape_type"],
@@ -325,8 +339,20 @@ class RemoteServer(Model):
         except Exception as e:
             logger.error(f"Remote server error: {e}")
             self.on_message(f"Remote server error: {e}")
-            replace = False if self.current_model_id == "locateanything" else self.replace
-            return AutoLabelingResult([], replace=replace)
+            result = self._empty_result()
+            result.failed = True
+            return result
+
+    def _is_locateanything(self):
+        return (
+            self.current_model_id == "locateanything"
+            or getattr(self, "_selected_locateanything", False)
+        )
+
+    def _empty_result(self):
+        """Empty result that never replaces annotations for LocateAnything."""
+        replace = False if self._is_locateanything() else self.replace
+        return AutoLabelingResult([], replace=replace)
 
     @staticmethod
     def _validate_locateanything_shape(shape_data):
