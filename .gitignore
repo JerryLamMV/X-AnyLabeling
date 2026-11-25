@@ -189,3 +189,4 @@ calibration_*.npy
 
 # Local debugging instrumentation
 .debug/
+.smoke/
