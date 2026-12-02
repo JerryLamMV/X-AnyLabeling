@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from PyQt6 import QtCore
+from PyQt6.QtGui import QImage
 
 from anylabeling.views.labeling.shape import Shape
 
@@ -24,6 +25,7 @@ from .domain import (
     build_image_context,
     load_domain_manifest,
 )
+from .locate_verifier import CropConfig, LocateGeometryGate, LocateVerdict, LocateVerifier
 from .proposals import MatchingConfig, Proposal, ProposalCluster, match_sources
 from .triggers import (
     TriggerPolicy,
@@ -150,6 +152,24 @@ class AircraftCascade(Model):
             seen_sources.add(reviewer.source)
             self.rfdetr_reviewer = reviewer
 
+        self.locate_verifier: LocateVerifier | None = None
+        la_spec = self.config.get("locate_verifier")
+        if la_spec:
+            if isinstance(la_spec, LocateVerifier):
+                self.locate_verifier = la_spec
+            elif isinstance(la_spec, dict) and la_spec.get("instance") is not None:
+                self.locate_verifier = la_spec["instance"]
+            elif isinstance(la_spec, dict):
+                crop_d = la_spec.get("crop") or {}
+                gate_d = la_spec.get("geometry_gate") or {}
+                self.locate_verifier = LocateVerifier(
+                    server_url=str(la_spec.get("server_url", "http://127.0.0.1:8000")),
+                    timeout=int(la_spec.get("timeout", 180)),
+                    crop_config=CropConfig(**crop_d) if crop_d else CropConfig(),
+                    geometry_gate=LocateGeometryGate(**gate_d) if gate_d else LocateGeometryGate(),
+                    on_message=self.on_message,
+                )
+
         trig_cfg = self.config.get("trigger_policy") or {}
         self.trigger_policy = TriggerPolicy(
             calibration=bool(trig_cfg.get("calibration", True)),
@@ -235,10 +255,14 @@ class AircraftCascade(Model):
         clusters: Sequence[ProposalCluster],
         context: ImageContext,
         divergence_flags: dict[str, list[str]] | None = None,
+        verdicts_by_proposal_id: dict[str, LocateVerdict] | None = None,
+        la_full_proposals: Sequence[Proposal] = (),
+        use_la_refined_boxes: bool = False,
     ) -> tuple[list[Shape], ImageDecision]:
         shapes: list[Shape] = []
         obj_decisions: list[ObjectDecision] = []
         divergence_flags = divergence_flags or {}
+        verdicts_by_proposal_id = verdicts_by_proposal_id or {}
 
         for cluster in clusters:
             anchor = cluster.anchor
@@ -247,6 +271,7 @@ class AircraftCascade(Model):
                 for p in cluster.proposals
             ]
             source_scores = {p.source: p.score for p in cluster.proposals}
+            verdict = verdicts_by_proposal_id.get(anchor.proposal_id)
             is_single_source = len(cluster.proposals) == 1
             tier = "review_rescue" if is_single_source else "review_consensus"
             reason = (
@@ -254,6 +279,20 @@ class AircraftCascade(Model):
                 if not is_single_source
                 else f"calibration:single_source:{cluster.relation}"
             )
+            if verdict is not None:
+                reason = f"{reason}:la_{verdict.status}"
+
+            box_xyxy = anchor.xyxy
+            box_source = anchor.source
+            if (
+                use_la_refined_boxes
+                and verdict is not None
+                and verdict.status == "supported"
+                and verdict.refined_xyxy is not None
+            ):
+                box_xyxy = verdict.refined_xyxy
+                box_source = "la_refined"
+
             obj_decisions.append(
                 ObjectDecision(
                     proposal_id=anchor.proposal_id,
@@ -269,16 +308,59 @@ class AircraftCascade(Model):
                 "source_scores": source_scores,
                 "detector_relation": cluster.relation,
                 "divergence_flags": list(divergence_flags.get(cluster.cluster_id, [])),
+                "la_verdict": verdict.status if verdict is not None else "not_run",
+                "la_class_evidence": (
+                    {
+                        "expected": verdict.expected_evidence.to_dict(),
+                        "alternate": verdict.alternate_evidence.to_dict(),
+                    }
+                    if verdict is not None
+                    else None
+                ),
                 "acceptance_tier": tier,
                 "pipeline_run_id": self.pipeline_run_id,
                 "domain_id": context.domain_id,
-                "box_source": anchor.source,
+                "box_source": box_source,
             }
             shapes.append(
                 _xyxy_to_rectangle_shape(
                     label=anchor.label,
                     score=anchor.score,
-                    xyxy=anchor.xyxy,
+                    xyxy=box_xyxy,
+                    other_data=other_data,
+                )
+            )
+
+        for la_prop in la_full_proposals:
+            obj_decisions.append(
+                ObjectDecision(
+                    proposal_id=la_prop.proposal_id,
+                    acceptance_tier="review_rescue",
+                    reason="la_only_possible_fn",
+                    auto_exportable=False,
+                )
+            )
+            other_data = {
+                "review_status": "pending",
+                "proposal_id": la_prop.proposal_id,
+                "proposal_sources": [
+                    {"source": "la_full", "weight_hash": la_prop.weight_hash}
+                ],
+                "source_scores": {"la_full": None},
+                "detector_relation": "la_only",
+                "divergence_flags": ["la_only_possible_fn"],
+                "la_verdict": "la_only_possible_fn",
+                "la_class_evidence": None,
+                "acceptance_tier": "review_rescue",
+                "pipeline_run_id": self.pipeline_run_id,
+                "domain_id": context.domain_id,
+                "box_source": "la_full",
+            }
+            shapes.append(
+                _xyxy_to_rectangle_shape(
+                    label=la_prop.label,
+                    score=None,
+                    xyxy=la_prop.xyxy,
                     other_data=other_data,
                 )
             )
@@ -425,8 +507,74 @@ class AircraftCascade(Model):
         clusters, divergence_flags = merge_detector_evidence(
             all_proposals, rf_proposals, self.matching_config
         )
+
+        verdicts_by_pid: dict[str, LocateVerdict] = {}
+        la_full_proposals: list[Proposal] = []
+        if self.locate_verifier is not None:
+            # Always load from img_path so batch runs never crop the wrong GUI image.
+            crop_source_qimage = QImage(str(img_path))
+            if crop_source_qimage.isNull() and isinstance(image, QImage) and not image.isNull():
+                crop_source_qimage = image
+            t_la = time.perf_counter()
+            if clusters:
+                for cluster in clusters:
+                    if self._is_cancelled():
+                        timings_ms["total"] = round(
+                            (time.perf_counter() - t_start) * 1000.0, 2
+                        )
+                        return self._error_result(
+                            filename,
+                            "cancelled",
+                            domain_id=context.domain_id,
+                            image_sha256=context.sha256,
+                            timings_ms=timings_ms,
+                        )
+                    verdict = self.locate_verifier.verify(
+                        crop_source_qimage, cluster.anchor
+                    )
+                    verdicts_by_pid[cluster.anchor.proposal_id] = verdict
+                    if self._audit_writer is not None:
+                        self._audit_writer.append(
+                            "verifications",
+                            {
+                                "pipeline_run_id": self.pipeline_run_id,
+                                "image_path": str(img_path),
+                                "image_sha256": context.sha256,
+                                "domain_id": context.domain_id,
+                                "proposal_id": cluster.anchor.proposal_id,
+                                "expected_label": cluster.anchor.label,
+                                "verdict": verdict.to_dict(),
+                            },
+                        )
+            else:
+                la_full_proposals, full_logs, _had_fail = (
+                    self.locate_verifier.full_image_candidates(
+                        crop_source_qimage, context.sha256
+                    )
+                )
+                if self._audit_writer is not None:
+                    self._audit_writer.append(
+                        "verifications",
+                        {
+                            "pipeline_run_id": self.pipeline_run_id,
+                            "image_path": str(img_path),
+                            "image_sha256": context.sha256,
+                            "domain_id": context.domain_id,
+                            "mode": "full_image_rescue",
+                            "queries": full_logs,
+                            "found_count": len(la_full_proposals),
+                        },
+                    )
+            timings_ms["locateanything"] = round(
+                (time.perf_counter() - t_la) * 1000.0, 2
+            )
+
         shapes, decision = self._build_cluster_shapes_and_decisions(
-            clusters, context, divergence_flags=divergence_flags
+            clusters,
+            context,
+            divergence_flags=divergence_flags,
+            verdicts_by_proposal_id=verdicts_by_pid,
+            la_full_proposals=la_full_proposals,
         )
         emitted_dicts = [shape.to_dict() for shape in shapes]
         shapes_hash = _compute_shapes_hash(emitted_dicts)

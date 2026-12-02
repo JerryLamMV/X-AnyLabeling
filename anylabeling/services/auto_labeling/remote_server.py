@@ -36,10 +36,14 @@ class RemoteServer(Model):
         super().__init__(model_config, on_message)
 
         remote_settings = self._config.get("remote_server_settings", {})
-        self.server_url = remote_settings.get(
-            "server_url",
-            os.getenv("XANYLABELING_SERVER_URL", "http://localhost:8000"),
-        )
+        configured_url = self.config.get("server_url")
+        if configured_url:
+            self.server_url = str(configured_url).rstrip("/")
+        else:
+            self.server_url = remote_settings.get(
+                "server_url",
+                os.getenv("XANYLABELING_SERVER_URL", "http://localhost:8000"),
+            )
         self.predict_url = f"{self.server_url}/v1/predict"
 
         api_key = remote_settings.get("api_key", "")
