@@ -6,7 +6,7 @@ import os
 import re
 import sys
 
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 sys.setrecursionlimit(5000)  # required on Windows
 
@@ -161,6 +161,11 @@ def _strip_msvc_runtime_binaries(binaries):
     return kept
 
 _add_conda_dll_search_path()
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+aircraft_hiddenimports = collect_submodules(
+    'anylabeling.services.auto_labeling.aircraft'
+)
 onnxruntime_binaries = _collect_onnxruntime_dlls()
 msvc_runtime_binaries = _collect_msvc_runtime_dlls()
 matplotlib_datas = collect_data_files('matplotlib')
@@ -185,7 +190,8 @@ a = Analysis(
         'matplotlib.backends.backend_agg',
         'matplotlib.font_manager',
         'matplotlib.mathtext',
-    ],
+        'scipy.optimize',
+    ] + aircraft_hiddenimports,
     hookspath=[],
     runtime_hooks=[_p('packaging', 'pyinstaller', 'runtime_hooks', 'ort_dll_bootstrap.py')],
     excludes=[],
