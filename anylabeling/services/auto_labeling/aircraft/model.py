@@ -26,7 +26,9 @@ from .domain import (
     load_domain_manifest,
 )
 from .locate_verifier import CropConfig, LocateGeometryGate, LocateVerdict, LocateVerifier
+from .policy import DomainPolicy, load_released_policy, stratum_key
 from .proposals import MatchingConfig, Proposal, ProposalCluster, match_sources
+from .router import evaluate_object_decision, route_image
 from .triggers import (
     TriggerPolicy,
     is_audit_selected,
@@ -112,6 +114,11 @@ class AircraftCascade(Model):
         self.manifest_path = (
             Path(self.config["domain_manifest_path"])
             if self.config.get("domain_manifest_path")
+            else None
+        )
+        self.policy_dir = (
+            Path(self.config["policy_dir"])
+            if self.config.get("policy_dir")
             else None
         )
         matching_cfg = self.config.get("matching") or {}
@@ -257,7 +264,9 @@ class AircraftCascade(Model):
         divergence_flags: dict[str, list[str]] | None = None,
         verdicts_by_proposal_id: dict[str, LocateVerdict] | None = None,
         la_full_proposals: Sequence[Proposal] = (),
-        use_la_refined_boxes: bool = False,
+        policy: DomainPolicy | None = None,
+        calibration: bool = True,
+        audit_selected: bool = False,
     ) -> tuple[list[Shape], ImageDecision]:
         shapes: list[Shape] = []
         obj_decisions: list[ObjectDecision] = []
@@ -272,35 +281,26 @@ class AircraftCascade(Model):
             ]
             source_scores = {p.source: p.score for p in cluster.proposals}
             verdict = verdicts_by_proposal_id.get(anchor.proposal_id)
-            is_single_source = len(cluster.proposals) == 1
-            tier = "review_rescue" if is_single_source else "review_consensus"
-            reason = (
-                f"calibration:{cluster.relation}"
-                if not is_single_source
-                else f"calibration:single_source:{cluster.relation}"
+
+            obj_dec = evaluate_object_decision(
+                cluster, verdict, policy, calibration=calibration
             )
-            if verdict is not None:
-                reason = f"{reason}:la_{verdict.status}"
+            obj_decisions.append(obj_dec)
 
             box_xyxy = anchor.xyxy
             box_source = anchor.source
-            if (
-                use_la_refined_boxes
-                and verdict is not None
-                and verdict.status == "supported"
-                and verdict.refined_xyxy is not None
-            ):
-                box_xyxy = verdict.refined_xyxy
-                box_source = "la_refined"
+            if policy is not None and policy.released:
+                rule = policy.strata.get(stratum_key(anchor.label, anchor.size_bucket))
+                if (
+                    rule is not None
+                    and rule.box_source == "la_refined"
+                    and verdict is not None
+                    and verdict.status == "supported"
+                    and verdict.refined_xyxy is not None
+                ):
+                    box_xyxy = verdict.refined_xyxy
+                    box_source = "la_refined"
 
-            obj_decisions.append(
-                ObjectDecision(
-                    proposal_id=anchor.proposal_id,
-                    acceptance_tier=tier,
-                    reason=reason,
-                    auto_exportable=False,
-                )
-            )
             other_data = {
                 "review_status": "pending",
                 "proposal_id": anchor.proposal_id,
@@ -317,7 +317,7 @@ class AircraftCascade(Model):
                     if verdict is not None
                     else None
                 ),
-                "acceptance_tier": tier,
+                "acceptance_tier": obj_dec.acceptance_tier,
                 "pipeline_run_id": self.pipeline_run_id,
                 "domain_id": context.domain_id,
                 "box_source": box_source,
@@ -365,22 +365,12 @@ class AircraftCascade(Model):
                 )
             )
 
-        if not shapes:
-            decision = ImageDecision(
-                image_route="review_no_detection",
-                review_required=True,
-                auto_exportable=False,
-                objects=(),
-                reason="no_detector_proposals",
-            )
-        else:
-            decision = ImageDecision(
-                image_route="review_required",
-                review_required=True,
-                auto_exportable=False,
-                objects=tuple(obj_decisions),
-                reason="calibration_mode",
-            )
+        decision = route_image(
+            obj_decisions,
+            policy,
+            calibration=calibration,
+            audit_selected=audit_selected,
+        )
         return shapes, decision
 
     def predict_shapes(self, image, filename=None) -> AutoLabelingResult:
@@ -448,16 +438,40 @@ class AircraftCascade(Model):
                     },
                 )
 
-        yolo_clusters = match_sources(all_proposals, self.matching_config)
+        released_policy = load_released_policy(
+            context, self.get_weight_hashes(), policy_dir=self.policy_dir
+        )
+        effective_calibration = (
+            self.trigger_policy.calibration
+            or released_policy is None
+            or not released_policy.released
+        )
+        effective_trigger = (
+            released_policy.trigger_policy
+            if (not effective_calibration and released_policy is not None)
+            else self.trigger_policy
+        )
+        effective_matching = (
+            released_policy.matching_config
+            if (not effective_calibration and released_policy is not None)
+            else self.matching_config
+        )
+
+        yolo_clusters = match_sources(all_proposals, effective_matching)
         rf_proposals: list[Proposal] = []
+        audit_policy_id = (
+            released_policy.policy_id if released_policy is not None else context.domain_id
+        )
         audit_selected = is_audit_selected(
-            context.domain_id,
-            self.trigger_policy.audit_seed,
+            audit_policy_id,
+            effective_trigger.audit_seed,
             context.sha256,
-            self.trigger_policy.audit_rate,
+            effective_trigger.audit_rate,
         )
         if self.rfdetr_reviewer is not None and should_run_rfdetr(
-            yolo_clusters, self.trigger_policy, audit_selected=audit_selected
+            yolo_clusters,
+            effective_trigger if not effective_calibration else self.trigger_policy,
+            audit_selected=audit_selected,
         ):
             if self._is_cancelled():
                 timings_ms["total"] = round((time.perf_counter() - t_start) * 1000.0, 2)
@@ -505,7 +519,7 @@ class AircraftCascade(Model):
                 )
 
         clusters, divergence_flags = merge_detector_evidence(
-            all_proposals, rf_proposals, self.matching_config
+            all_proposals, rf_proposals, effective_matching
         )
 
         verdicts_by_pid: dict[str, LocateVerdict] = {}
@@ -575,6 +589,9 @@ class AircraftCascade(Model):
             divergence_flags=divergence_flags,
             verdicts_by_proposal_id=verdicts_by_pid,
             la_full_proposals=la_full_proposals,
+            policy=released_policy,
+            calibration=effective_calibration,
+            audit_selected=audit_selected,
         )
         emitted_dicts = [shape.to_dict() for shape in shapes]
         shapes_hash = _compute_shapes_hash(emitted_dicts)
@@ -674,13 +691,35 @@ class AircraftCascade(Model):
         if len(resolutions) == 1:
             res_token = next(iter(resolutions))
             domain_display = f"{manifest.camera_id}:{manifest.scene_id}:{res_token}"
+            mode_label = "calibration"
+            if not self.trigger_policy.calibration and "x" in res_token:
+                w_str, h_str = res_token.split("x", 1)
+                probe_ctx = ImageContext(
+                    image_path=Path(image_files[0]),
+                    domain_id=domain_display,
+                    batch_id=manifest.batch_id,
+                    width=int(w_str),
+                    height=int(h_str),
+                    sha256="",
+                    is_known_domain=True,
+                )
+                if (
+                    load_released_policy(
+                        probe_ctx,
+                        self.get_weight_hashes(),
+                        policy_dir=self.policy_dir,
+                    )
+                    is not None
+                ):
+                    mode_label = "stable"
         else:
             domain_display = (
                 f"{manifest.camera_id}:{manifest.scene_id}:mixed_resolution"
             )
+            mode_label = "calibration"
         return (
             f"Manifest: {manifest_file} | Domain: {domain_display} | "
-            "Mode: calibration"
+            f"Mode: {mode_label}"
         )
 
     def unload(self) -> None:
