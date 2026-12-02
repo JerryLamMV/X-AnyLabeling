@@ -8044,6 +8044,38 @@ class LabelingWidget(LabelDialog):
                 )
                 return
 
+        result_metadata = getattr(auto_labeling_result, "image_metadata", None)
+        if isinstance(result_metadata, dict) and "pipeline" in result_metadata:
+            from anylabeling.services.auto_labeling.aircraft.persistence import (
+                merge_pipeline_result,
+                pipeline_rerun_allowed,
+            )
+
+            current_label_data = {
+                "checked": self.other_data.get(CHECKED_FIELD, False),
+                "shapes": [shape.to_dict() for shape in self.canvas.shapes],
+                "pipeline": self.other_data.get("pipeline"),
+                "description": self.other_data.get("description", ""),
+            }
+            if not pipeline_rerun_allowed(current_label_data):
+                logger.info(
+                    "Skip applying pipeline result to checked or human-edited image"
+                )
+                return
+            merged = merge_pipeline_result(
+                current_label_data, auto_labeling_result
+            )
+            self.other_data["pipeline"] = merged["pipeline"]
+            if getattr(auto_labeling_result, "failed", False):
+                self.set_dirty()
+                return
+            self.label_list.clear()
+            self.load_shapes(auto_labeling_result.shapes, replace=True)
+            self.other_data[CHECKED_FIELD] = False
+            self._sync_annotation_checked_state()
+            self.set_dirty()
+            return
+
         result_tags = getattr(auto_labeling_result, "tags", None)
         result_flags = getattr(auto_labeling_result, "flags", None)
         tags_only_result = (

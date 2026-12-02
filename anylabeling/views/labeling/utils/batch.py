@@ -51,6 +51,7 @@ class BatchRangeDialog(QDialog):
         statuses=None,
         skip_statuses=(),
         allow_skip=True,
+        batch_summary=None,
     ):
         super().__init__(parent)
         self.setWindowTitle(self.tr("Auto Run"))
@@ -91,6 +92,12 @@ class BatchRangeDialog(QDialog):
         hint.setObjectName("rangeHint")
         hint.setWordWrap(True)
         layout.addWidget(hint)
+        if batch_summary:
+            layout.addSpacing(8)
+            self.batch_summary_label = QLabel(str(batch_summary))
+            self.batch_summary_label.setObjectName("rangeSummary")
+            self.batch_summary_label.setWordWrap(True)
+            layout.addWidget(self.batch_summary_label)
         layout.addSpacing(20)
 
         range_layout = QGridLayout()
@@ -442,6 +449,39 @@ def save_auto_labeling_result(self, image_file, auto_labeling_result):
         if self.output_dir:
             label_file = osp.join(self.output_dir, osp.basename(label_file))
 
+        image_metadata = (
+            getattr(auto_labeling_result, "image_metadata", None)
+            if auto_labeling_result is not None
+            else None
+        )
+        if isinstance(image_metadata, dict) and "pipeline" in image_metadata:
+            from anylabeling.services.auto_labeling.aircraft.persistence import (
+                atomic_write_json,
+                merge_pipeline_result,
+                pipeline_rerun_allowed,
+            )
+
+            if osp.exists(label_file):
+                with io_open(label_file, "r") as f:
+                    data = json.load(f)
+                if not pipeline_rerun_allowed(data):
+                    logger.info(
+                        f"Skipping locked/human-edited label file '{label_file}'"
+                    )
+                    return
+            else:
+                image_path = osp.basename(image_file)
+                image_width, image_height = get_image_size(image_file)
+                data = create_xlabel_template(
+                    shapes=[],
+                    image_path=image_path,
+                    image_height=image_height,
+                    image_width=image_width,
+                )
+            merged = merge_pipeline_result(data, auto_labeling_result)
+            atomic_write_json(label_file, merged)
+            return
+
         if auto_labeling_result is None:
             new_shapes = []
             new_description = ""
@@ -549,11 +589,45 @@ class BatchProcessingThread(QThread):
         start_index = self.image_index
         image_count = total_images - start_index
         try:
+            loaded_cfg = (
+                self.app.auto_labeling_widget.model_manager.loaded_model_config
+                or {}
+            )
+            loaded_model = loaded_cfg.get("model")
+            skip_checker = (
+                getattr(loaded_model, "should_skip_existing_label", None)
+                if self.model_type == "aircraft_cascade"
+                else None
+            )
+            skip_recorder = (
+                getattr(loaded_model, "record_skipped_image", None)
+                if self.model_type == "aircraft_cascade"
+                else None
+            )
+
             while (
                 self.image_index < total_images
                 and not self.app.cancel_processing
             ):
                 image_file = self.image_list[self.image_index]
+
+                if callable(skip_checker):
+                    label_file = label_file_for_image(self.app, image_file)
+                    if osp.exists(label_file):
+                        with io_open(label_file, "r") as f:
+                            existing_data = json.load(f)
+                        if skip_checker(existing_data) is True:
+                            if callable(skip_recorder):
+                                skip_recorder(
+                                    image_file, "skipped_human_locked"
+                                )
+                            self.image_index += 1
+                            completed = self.image_index - start_index
+                            self.progress_updated.emit(
+                                completed,
+                                f"Progress: {completed}/{image_count}",
+                            )
+                            continue
 
                 if self.text_prompt:
                     result = self.app.auto_labeling_widget.model_manager.predict_shapes(
@@ -904,6 +978,13 @@ def run_all_images(self):
     saved_statuses = self.settings.value("batch/skip_statuses", []) or []
     status_values = {"pending": False, "passed": True, "failed": "failed"}
     current_index = self.fn_to_index[str(self.filename)]
+    dialog_kwargs = {}
+    if config.get("type") == "aircraft_cascade":
+        summary_fn = getattr(config.get("model"), "get_batch_run_summary", None)
+        if callable(summary_fn):
+            summary_val = summary_fn(self.image_list[current_index:])
+            if isinstance(summary_val, str) and summary_val:
+                dialog_kwargs["batch_summary"] = summary_val
     response = BatchRangeDialog(
         len(self.image_list),
         current_index + 1,
@@ -915,6 +996,7 @@ def run_all_images(self):
             if key in status_values
         ],
         allow_skip=allow_skip,
+        **dialog_kwargs,
     )
     if response.exec() != QDialog.DialogCode.Accepted:
         return

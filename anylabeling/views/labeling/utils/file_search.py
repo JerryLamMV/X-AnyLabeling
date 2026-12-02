@@ -147,6 +147,18 @@ def parse_search_pattern(search_text: str) -> SearchPattern:
                         mode="attribute",
                         attribute_filter={"type": "review", "value": status},
                     )
+            elif attr_name == "pipeline":
+                route = attr_value.lower()
+                if route in (
+                    "review_required",
+                    "auto_accept",
+                    "review_no_detection",
+                    "review_error",
+                ):
+                    return SearchPattern(
+                        mode="attribute",
+                        attribute_filter={"type": "pipeline", "value": route},
+                    )
             elif attr_name == "checked":
                 status = attr_value.lower()
                 attribute_filter = {
@@ -287,6 +299,17 @@ def matches_label_attribute(
                 shape.get("review_status", "pending") == filter_value
                 for shape in shapes
             )
+
+        if filter_type == "pipeline":
+            pipeline = data.get("pipeline")
+            if not isinstance(pipeline, dict):
+                return False
+            if filter_value == "review_required":
+                return (
+                    bool(pipeline.get("review_required"))
+                    or pipeline.get("image_route") == "review_required"
+                )
+            return pipeline.get("image_route") == filter_value
 
         if filter_type == "gid":
             target_gid = filter_value

@@ -237,3 +237,84 @@ class TestFileSearch(unittest.TestCase):
                         ),
                         [image_files[index] for index in indices],
                     )
+
+    def test_pipeline_route_search(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            image_files = [
+                str(Path(temp_dir) / f"{name}.jpg")
+                for name in (
+                    "review_req",
+                    "auto_ok",
+                    "no_det",
+                    "err",
+                    "legacy",
+                )
+            ]
+            self._write_label_data(
+                Path(temp_dir) / "review_req.json",
+                {
+                    "checked": False,
+                    "shapes": [],
+                    "pipeline": {
+                        "image_route": "review_required",
+                        "review_required": True,
+                    },
+                },
+            )
+            self._write_label_data(
+                Path(temp_dir) / "auto_ok.json",
+                {
+                    "checked": False,
+                    "shapes": [],
+                    "pipeline": {
+                        "image_route": "auto_accept",
+                        "review_required": False,
+                    },
+                },
+            )
+            self._write_label_data(
+                Path(temp_dir) / "no_det.json",
+                {
+                    "checked": False,
+                    "shapes": [],
+                    "pipeline": {
+                        "image_route": "review_no_detection",
+                        "review_required": True,
+                    },
+                },
+            )
+            self._write_label_data(
+                Path(temp_dir) / "err.json",
+                {
+                    "checked": False,
+                    "shapes": [],
+                    "pipeline": {
+                        "image_route": "review_error",
+                        "review_required": True,
+                    },
+                },
+            )
+            self._write_label_data(
+                Path(temp_dir) / "legacy.json",
+                {"checked": False, "shapes": []},
+            )
+
+            expected_cases = [
+                ("pipeline::review_required", [0, 2, 3]),
+                ("pipeline::auto_accept", [1]),
+                ("pipeline::review_no_detection", [2]),
+                ("pipeline::review_error", [3]),
+            ]
+            for query, indices in expected_cases:
+                with self.subTest(query=query):
+                    pattern = parse_search_pattern(query)
+                    self.assertEqual(
+                        filter_image_files(image_files, pattern),
+                        [image_files[i] for i in indices],
+                    )
+
+            for invalid in ("pipeline::", "pipeline::unknown"):
+                with self.subTest(query=invalid):
+                    pattern = parse_search_pattern(invalid)
+                    self.assertEqual(pattern.mode, "normal")
+                    self.assertEqual(pattern.pattern, invalid)
