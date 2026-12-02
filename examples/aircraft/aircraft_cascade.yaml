@@ -30,9 +30,21 @@ rfdetr_reviewer:
   framework: rfdetr
   # Evaluate both rfdetr_ema_704.yaml and rfdetr_regular_704.yaml during first-batch calibration.
   config_path: /path/to/aircraft_cascade_v1/rfdetr_ema_704.yaml
+# Optional policy storage directory; defaults to <work_directory>/aircraft_policies.
+# policy_dir: /path/to/aircraft_policies
 trigger_policy:
   calibration: true
   review_small_objects: true
   review_low_margin: true
   audit_rate: 0.05
   audit_seed: 20261202
+# Optional local LocateAnything dual-prompt verifier (strictly 127.0.0.1 only).
+# locate_verifier:
+#   server_url: http://127.0.0.1:8000
+#   timeout: 180
+#   crop:
+#     factor: 2.5
+#     min_side: 128
+#     upscale: 4.0
+#     max_upscaled_side: 1024
+#     degenerate_fraction: 0.90
