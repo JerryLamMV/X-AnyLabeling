@@ -32,6 +32,8 @@ from anylabeling.services.auto_labeling import (
     _AUTO_LABELING_CONF_MODELS,
     _SKIP_DET_MODELS,
     _SKIP_PREDICTION_ON_NEW_MARKS_MODELS,
+    LOCATEANYTHING_MODEL_ID,
+    LOCATEANYTHING_TASK_ID,
 )
 from anylabeling.views.labeling.chatbot.style import ChatbotDialogStyle
 from anylabeling.views.labeling.logger import logger
@@ -140,6 +142,8 @@ class AutoLabelingWidget(QWidget):
         self._update_model_selection_scroll_area_height()
 
         self.skip_auto_prediction = False
+        self._locateanything_ui_active = False
+        self._last_locateanything_result = None
         self.model_manager = ModelManager()
         self.model_manager.new_model_status.connect(self.on_new_model_status)
         self.new_model_selected.connect(self.model_manager.load_model)
@@ -149,9 +153,12 @@ class AutoLabelingWidget(QWidget):
         self.model_manager.model_loaded.connect(self.update_visible_widgets)
         self.model_manager.model_loaded.connect(self.on_new_model_loaded)
         self.model_manager.new_auto_labeling_result.connect(
-            lambda auto_labeling_result: self.parent.new_shapes_from_auto_labeling(
-                auto_labeling_result
-            )
+            self._remember_locateanything_result
+        )
+        # Runs after the canvas has applied the result, so the reported count
+        # matches the annotations the user actually sees.
+        self.model_manager.prediction_finished.connect(
+            self._report_locateanything_completion
         )
         self.model_manager.auto_segmentation_model_selected.connect(
             self.auto_segmentation_requested
@@ -1144,6 +1151,23 @@ class AutoLabelingWidget(QWidget):
 
     def run_vl_prediction(self):
         """Run visual-language prediction"""
+        if self._is_locateanything_model():
+            if self.parent.filename is None:
+                return
+            prompt = self.edit_text.text().strip()
+            if not prompt:
+                self.model_status_label.setText(
+                    self.tr("Please enter a target description.")
+                )
+                return
+            self.model_manager.set_auto_labeling_marks([])
+            self.model_manager.predict_shapes_threading(
+                self.parent.image,
+                self.parent.filename,
+                text_prompt=prompt,
+            )
+            return
+
         if self.parent.filename is not None and self.edit_text:
             self.model_manager.set_auto_labeling_marks([])
             self.model_manager.predict_shapes_threading(
@@ -1244,6 +1268,49 @@ class AutoLabelingWidget(QWidget):
     def on_new_model_status(self, status):
         if not self._downloading:
             self.model_status_label.setText(status)
+
+    def _remember_locateanything_result(self, auto_labeling_result):
+        """Apply the result to the canvas and remember it for the status line."""
+        self.parent.new_shapes_from_auto_labeling(auto_labeling_result)
+        if not self._is_locateanything_model():
+            return
+        # The canvas drops results for another image; reporting the server's
+        # count would then claim annotations that were never added.
+        result_path = getattr(auto_labeling_result, "image_path", None)
+        parent_path = getattr(self.parent, "filename", None)
+        if result_path and parent_path:
+            if os.path.normpath(os.path.abspath(result_path)) != os.path.normpath(
+                os.path.abspath(parent_path)
+            ):
+                self._last_locateanything_result = None
+                return
+        self._last_locateanything_result = auto_labeling_result
+
+    def _report_locateanything_completion(self):
+        """Report the count of shapes the last grounding run added."""
+        result = getattr(self, "_last_locateanything_result", None)
+        self._last_locateanything_result = None
+        if result is None or not self._is_locateanything_model():
+            return
+        self.on_locateanything_result(result)
+
+    def on_locateanything_result(self, auto_labeling_result):
+        """Report how a LocateAnything grounding run ended."""
+        if not self._is_locateanything_model():
+            return
+        if getattr(auto_labeling_result, "failed", False):
+            # The server error text is already on the status line; claiming
+            # "no match" here would misreport a failure as a successful run.
+            return
+        added = len(getattr(auto_labeling_result, "shapes", None) or [])
+        if added:
+            self.model_status_label.setText(
+                self.tr("Added {count} annotation(s).").format(count=added)
+            )
+        else:
+            self.model_status_label.setText(
+                self.tr("No matching objects found.")
+            )
 
     def on_new_model_loaded(self, model_config):
         """Enable model select combobox"""
@@ -1893,6 +1960,21 @@ class AutoLabelingWidget(QWidget):
 
     def update_task_mode_ui(self, available_tasks):
         """Update task combobox with available tasks"""
+        locateanything = self._is_locateanything_model()
+        grounding_tasks = (
+            self._locateanything_grounding_tasks(available_tasks)
+            if locateanything
+            else None
+        )
+        if locateanything and grounding_tasks is None:
+            # The server does not advertise grounding, so there is no correct
+            # task to lock onto. Leave the picker visible for the user.
+            self.remote_task_select_combobox.show()
+            self.model_status_label.setText(
+                self.tr("Grounding task not advertised by the server.")
+            )
+        elif locateanything:
+            available_tasks = grounding_tasks
 
         self.remote_task_select_combobox.show()
         self.remote_task_select_combobox.blockSignals(True)
@@ -1912,6 +1994,65 @@ class AutoLabelingWidget(QWidget):
         first_task_id = available_tasks[0].get("id")
         self.model_manager.set_task(first_task_id)
         self.update_task_widgets(available_tasks[0])
+
+        if locateanything and grounding_tasks is not None:
+            self._apply_locateanything_task_ui()
+        elif self._locateanything_ui_active:
+            self._release_locateanything_task_ui()
+
+    def _release_locateanything_task_ui(self):
+        """Undo the LocateAnything lock when switching to another model."""
+        self._locateanything_ui_active = False
+        self.toggle_preserve_existing_annotations.blockSignals(True)
+        self.toggle_preserve_existing_annotations.setChecked(False)
+        self.toggle_preserve_existing_annotations.blockSignals(False)
+        self.toggle_preserve_existing_annotations.setText(
+            self.tr("Replace (On)")
+        )
+        # update_task_widgets() hid it for LocateAnything; other remote models
+        # that declare this widget need it visible again.
+        self.toggle_preserve_existing_annotations.show()
+        self.initial_preserve_annotations_state = False
+        self.model_manager.set_auto_labeling_preserve_existing_annotations_state(
+            False
+        )
+
+    def _is_locateanything_model(self):
+        """Return whether the loaded remote model is LocateAnything."""
+        try:
+            return (
+                self.model_manager.get_remote_server_current_model_id()
+                == LOCATEANYTHING_MODEL_ID
+            )
+        except Exception:  # noqa
+            return False
+
+    @staticmethod
+    def _locateanything_grounding_tasks(available_tasks):
+        """Return only the grounding task, or None when it is not advertised."""
+        grounding = [
+            task
+            for task in available_tasks
+            if isinstance(task, dict)
+            and task.get("id") == LOCATEANYTHING_TASK_ID
+        ]
+        return grounding or None
+
+    def _apply_locateanything_task_ui(self):
+        """Lock LocateAnything to grounding and always keep annotations."""
+        self.remote_task_select_combobox.hide()
+        self.toggle_preserve_existing_annotations.blockSignals(True)
+        self.toggle_preserve_existing_annotations.setChecked(True)
+        self.toggle_preserve_existing_annotations.blockSignals(False)
+        self.toggle_preserve_existing_annotations.setText(
+            self.tr("Replace (Off)")
+        )
+        self.toggle_preserve_existing_annotations.hide()
+        self.initial_preserve_annotations_state = True
+        self._locateanything_ui_active = True
+        self.model_manager.set_auto_labeling_preserve_existing_annotations_state(
+            True
+        )
 
     def update_task_widgets(self, task_info):
         """Update widget visibility based on selected task"""

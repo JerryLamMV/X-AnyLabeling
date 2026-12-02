@@ -442,3 +442,8 @@ _BATCH_PROCESSING_VIDEO_MODELS = [
     "segment_anything_2_video",
     # "remote_server",
 ]
+
+
+# --- remote_server LocateAnything workflow ---
+LOCATEANYTHING_MODEL_ID = "locateanything"
+LOCATEANYTHING_TASK_ID = "grounding"

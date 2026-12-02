@@ -43,6 +43,7 @@ class AutoLabelingResult:
         self.tags = tags
         self.flags = flags
         self.relations = relations
+        self.failed = False
 
 
 class AutoLabelingMode:

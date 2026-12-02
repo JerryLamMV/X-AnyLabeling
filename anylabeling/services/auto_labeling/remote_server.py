@@ -1,6 +1,7 @@
 import base64
 import cv2
 import json
+import math
 import numpy as np
 import os
 import requests
@@ -48,6 +49,7 @@ class RemoteServer(Model):
         }
 
         self.current_model_id = None
+        self._selected_locateanything = False
         self.timeout = self.config.get("timeout", 30)
         self.models_info = {}
         self.classes = []
@@ -79,6 +81,9 @@ class RemoteServer(Model):
 
     def set_model_id(self, model_id):
         self.current_model_id = model_id
+        # Remembered so early returns (before a model is resolved) still know
+        # to append instead of replacing. Cleared when another model is picked.
+        self._selected_locateanything = model_id == "locateanything"
         model_info = self.models_info.get(model_id, {})
         self.classes = model_info.get("classes", [])
         self.filter_classes = model_info.get("filter_classes")
@@ -113,6 +118,9 @@ class RemoteServer(Model):
         """
         if self.current_model_id is None:
             return "default"
+        if self.current_model_id == "locateanything":
+            # Single-image grounding only for the first release.
+            return None
         model_info = self.models_info.get(self.current_model_id, {})
 
         available_tasks = model_info.get("available_tasks", [])
@@ -158,11 +166,21 @@ class RemoteServer(Model):
         self, image, image_path=None, text_prompt=None, run_tracker=False
     ):
         if image is None:
-            return AutoLabelingResult([], replace=self.replace)
+            return self._empty_result()
 
         if self.current_model_id is None:
             logger.warning("No model selected")
-            return AutoLabelingResult([], replace=self.replace)
+            return self._empty_result()
+
+        if self._is_locateanything() and not (text_prompt or "").strip():
+            # Grounding needs a phrase; do not send a request the server can
+            # only reject.
+            self.on_message(
+                QCoreApplication.translate(
+                    "Model", "Please enter a target description."
+                )
+            )
+            return self._empty_result()
 
         batch_mode = self.get_batch_processing_mode()
         if batch_mode == "video" and text_prompt:
@@ -194,7 +212,7 @@ class RemoteServer(Model):
                 cv_image = qt_img_to_rgb_cv_img(image, image_path)
             except Exception as e:
                 logger.warning(f"Could not process image: {e}")
-                return AutoLabelingResult([], replace=self.replace)
+                return self._empty_result()
 
             cv_image_bgr = cv2.cvtColor(cv_image, cv2.COLOR_RGB2BGR)
             is_success, buffer = cv2.imencode(".png", cv_image_bgr)
@@ -253,10 +271,22 @@ class RemoteServer(Model):
             logger.debug(f"Remote server prediction result: {log_result}")
 
             data = result.get("data", {})
+            locateanything = self._is_locateanything()
+            if locateanything and not isinstance(data, dict):
+                raise ValueError("Remote response is missing a data object.")
+            if locateanything and "shapes" not in data:
+                raise ValueError("Remote response is missing a shapes list.")
             shapes = []
             for shape_data in data.get("shapes", []):
+                if locateanything:
+                    self._validate_locateanything_shape(shape_data)
+                    # Grounding results always carry the user's phrase, so a
+                    # single request cannot introduce unpredictable labels.
+                    label = text_prompt
+                else:
+                    label = shape_data["label"]
                 shape = Shape(
-                    label=shape_data["label"],
+                    label=label,
                     shape_type=shape_data["shape_type"],
                     attributes=shape_data.get("attributes", {}),
                     description=shape_data.get("description", None),
@@ -292,7 +322,11 @@ class RemoteServer(Model):
                 logger.info(f"Exported remote result images: {output_dir}")
 
             replace = data.get("replace")
-            if replace is None:
+            if locateanything:
+                # Appending is the documented contract for this workflow, even
+                # when an older server omits or contradicts the flag.
+                replace = False
+            elif replace is None:
                 replace = self.replace
 
             return AutoLabelingResult(
@@ -305,7 +339,40 @@ class RemoteServer(Model):
         except Exception as e:
             logger.error(f"Remote server error: {e}")
             self.on_message(f"Remote server error: {e}")
-            return AutoLabelingResult([], replace=self.replace)
+            result = self._empty_result()
+            result.failed = True
+            return result
+
+    def _is_locateanything(self):
+        return (
+            self.current_model_id == "locateanything"
+            or getattr(self, "_selected_locateanything", False)
+        )
+
+    def _empty_result(self):
+        """Empty result that never replaces annotations for LocateAnything."""
+        replace = False if self._is_locateanything() else self.replace
+        return AutoLabelingResult([], replace=replace)
+
+    @staticmethod
+    def _validate_locateanything_shape(shape_data):
+        """Reject anything that is not a finite four-corner rectangle."""
+        if not isinstance(shape_data, dict):
+            raise ValueError("Remote shape entry is not an object.")
+        if shape_data.get("shape_type") != "rectangle":
+            raise ValueError(
+                "Remote shape is not a rectangle: "
+                f"{shape_data.get('shape_type')!r}"
+            )
+        points = shape_data.get("points")
+        if not isinstance(points, (list, tuple)) or len(points) != 4:
+            raise ValueError("Remote rectangle must have exactly four points.")
+        for point in points:
+            if not isinstance(point, (list, tuple)) or len(point) != 2:
+                raise ValueError("Remote point is not a coordinate pair.")
+            for value in point:
+                if not math.isfinite(float(value)):
+                    raise ValueError("Remote coordinate is not finite.")
 
     @staticmethod
     def _save_artifacts(artifacts, image_path):

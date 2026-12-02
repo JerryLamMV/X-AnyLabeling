@@ -137,3 +137,96 @@ Text detection returns rectangle shapes with label `object`. Recognized text is 
 - The model outputs coordinates as integers in `[0, 1000]`; the server maps them back to the original image size.
 - Reducing `max_image_size` can greatly reduce prefill latency and GPU memory usage.
 - Keep LocateAnything in a separate server environment from models that require Transformers 5.x.
+
+## Single-Image Grounding Workflow
+
+This section covers the workflow currently supported in X-AnyLabeling. Other
+LocateAnything tasks remain available on the server but are not exposed by the
+client yet.
+
+### Behavior
+
+Select **Remote-Server → LocateAnything**. The client then:
+
+- locks the task to **Grounding** and hides the task dropdown;
+- shows the text prompt field and **Send** button;
+- hides the **Replace / Preserve** toggle and always appends, so existing
+  annotations are never removed by a grounding run;
+- reports `Added N annotation(s).` on success and `No matching objects found.`
+  when nothing matched;
+- rejects an empty prompt without contacting the server;
+- refuses batch runs (`Auto Run`) for this model;
+- leaves annotations untouched on connection errors, timeouts, HTTP errors and
+  malformed responses.
+
+Labels use the prompt text you typed, so one run cannot introduce unexpected
+class names. Nothing is auto-saved; use the normal save action.
+
+### Local Setup
+
+Run the server from a trusted checkout of
+[X-AnyLabeling-Server](https://github.com/CVHub520/X-AnyLabeling-Server), in its
+own environment. Example paths from a Windows CUDA setup:
+
+```bat
+REM once, in the server checkout
+D:\venvs\locateanything\Scripts\python.exe -m pip install -e ".[locateanything]"
+```
+
+Enable the model in `configs/models.yaml`:
+
+```yaml
+enabled_models:
+  - locateanything
+```
+
+Point `configs/auto_labeling/locateanything.yaml` at local weights. Use forward
+slashes; backslashes need escaping in YAML:
+
+```yaml
+params:
+  model_path: "D:/yoloModel/LocateAnything-3B"
+  device: "cuda"
+  dtype: "bfloat16"
+  task: "grounding"
+  max_image_size: 1024
+  max_new_tokens: 512
+  generation_mode: "hybrid"
+```
+
+Then start it, bound to the loopback interface:
+
+```bat
+D:\venvs\locateanything\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+In X-AnyLabeling, open the remote server settings and use
+`http://127.0.0.1:8000` as the server URL. The request timeout in
+`anylabeling/configs/auto_labeling/remote_server.yaml` is 180 seconds, which
+covers a first-call model warm-up.
+
+`max_image_size` trades accuracy against latency. Measured on an RTX 5080
+Laptop (15.9 GiB) with a 1280x720 image: about 5.7 s at 1024, versus about 49 s
+with resizing disabled. Disabling the downscale also raised prefill to ~47 s and
+was not more accurate in practice.
+
+### Verifying the Setup
+
+Check that the server exposes the model and its tasks:
+
+```bat
+curl http://127.0.0.1:8000/v1/models
+```
+
+The `locateanything` entry must list a `grounding` task whose widgets include
+`edit_text`, `button_send` and `toggle_preserve_existing_annotations`.
+
+Notes for this integration:
+
+- The server response for the grounding path omits a `replace` field. The
+  client forces append mode for LocateAnything, which is what keeps existing
+  annotations safe.
+- LocateAnything is released for academic and non-profit research and
+  development use only. See the
+  [model card](https://huggingface.co/nvidia/LocateAnything-3B) for the license.
+

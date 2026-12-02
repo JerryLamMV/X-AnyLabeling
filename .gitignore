@@ -189,3 +189,7 @@ calibration_*.npy
 
 # Local debugging instrumentation
 .debug/
+.smoke/
+
+# Git worktrees (superpowers)
+.worktrees/
