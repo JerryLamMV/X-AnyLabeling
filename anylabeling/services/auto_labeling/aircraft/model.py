@@ -25,6 +25,12 @@ from .domain import (
     load_domain_manifest,
 )
 from .proposals import MatchingConfig, Proposal, ProposalCluster, match_sources
+from .triggers import (
+    TriggerPolicy,
+    is_audit_selected,
+    merge_detector_evidence,
+    should_run_rfdetr,
+)
 
 
 def _fallback_shapes_hash(shapes: Sequence[dict[str, Any]]) -> str:
@@ -135,17 +141,47 @@ class AircraftCascade(Model):
             seen_sources.add(detector.source)
             self.detectors.append(detector)
 
+        self.rfdetr_reviewer: DetectorPort | None = None
+        rf_spec = self.config.get("rfdetr_reviewer")
+        if rf_spec:
+            reviewer = build_detector_from_spec(rf_spec, on_message=self.on_message)
+            if reviewer.source in seen_sources:
+                raise ValueError(f"Duplicate detector source: {reviewer.source!r}")
+            seen_sources.add(reviewer.source)
+            self.rfdetr_reviewer = reviewer
+
+        trig_cfg = self.config.get("trigger_policy") or {}
+        self.trigger_policy = TriggerPolicy(
+            calibration=bool(trig_cfg.get("calibration", True)),
+            review_small_objects=bool(trig_cfg.get("review_small_objects", True)),
+            review_low_margin=bool(trig_cfg.get("review_low_margin", True)),
+            small_buckets=tuple(trig_cfg.get("small_buckets", ("<15", "15-30"))),
+            low_margin_score=float(trig_cfg.get("low_margin_score", 0.50)),
+            audit_rate=float(trig_cfg.get("audit_rate", 0.05)),
+            audit_seed=int(trig_cfg.get("audit_seed", 20261202)),
+        )
+
         self._audit_writer: AuditWriter | None = None
         if self.config.get("audit_run_dir"):
+            all_sources = [d.source for d in self.detectors]
+            if self.rfdetr_reviewer is not None:
+                all_sources.append(self.rfdetr_reviewer.source)
             self._audit_writer = AuditWriter.create(
                 Path(self.config["audit_run_dir"]),
                 {
                     "pipeline_run_id": self.pipeline_run_id,
                     "model_type": "aircraft_cascade",
-                    "sources": [d.source for d in self.detectors],
-                    "mode": "calibration",
+                    "sources": all_sources,
+                    "weight_hashes": self.get_weight_hashes(),
+                    "mode": "calibration" if self.trigger_policy.calibration else "stable",
                 },
             )
+
+    def get_weight_hashes(self) -> dict[str, str]:
+        hashes = {d.source: d.weight_hash for d in self.detectors}
+        if self.rfdetr_reviewer is not None:
+            hashes[self.rfdetr_reviewer.source] = self.rfdetr_reviewer.weight_hash
+        return hashes
 
     def _is_cancelled(self) -> bool:
         return bool(self._cancel_event is not None and self._cancel_event.is_set())
@@ -198,9 +234,11 @@ class AircraftCascade(Model):
         self,
         clusters: Sequence[ProposalCluster],
         context: ImageContext,
+        divergence_flags: dict[str, list[str]] | None = None,
     ) -> tuple[list[Shape], ImageDecision]:
         shapes: list[Shape] = []
         obj_decisions: list[ObjectDecision] = []
+        divergence_flags = divergence_flags or {}
 
         for cluster in clusters:
             anchor = cluster.anchor
@@ -230,6 +268,7 @@ class AircraftCascade(Model):
                 "proposal_sources": sources_meta,
                 "source_scores": source_scores,
                 "detector_relation": cluster.relation,
+                "divergence_flags": list(divergence_flags.get(cluster.cluster_id, [])),
                 "acceptance_tier": tier,
                 "pipeline_run_id": self.pipeline_run_id,
                 "domain_id": context.domain_id,
@@ -327,8 +366,68 @@ class AircraftCascade(Model):
                     },
                 )
 
-        clusters = match_sources(all_proposals, self.matching_config)
-        shapes, decision = self._build_cluster_shapes_and_decisions(clusters, context)
+        yolo_clusters = match_sources(all_proposals, self.matching_config)
+        rf_proposals: list[Proposal] = []
+        audit_selected = is_audit_selected(
+            context.domain_id,
+            self.trigger_policy.audit_seed,
+            context.sha256,
+            self.trigger_policy.audit_rate,
+        )
+        if self.rfdetr_reviewer is not None and should_run_rfdetr(
+            yolo_clusters, self.trigger_policy, audit_selected=audit_selected
+        ):
+            if self._is_cancelled():
+                timings_ms["total"] = round((time.perf_counter() - t_start) * 1000.0, 2)
+                return self._error_result(
+                    filename,
+                    "cancelled",
+                    domain_id=context.domain_id,
+                    image_sha256=context.sha256,
+                    timings_ms=timings_ms,
+                )
+            t_rf = time.perf_counter()
+            try:
+                rf_proposals = self.rfdetr_reviewer.predict(image, filename)
+            except Exception as exc:
+                timings_ms[self.rfdetr_reviewer.source] = round(
+                    (time.perf_counter() - t_rf) * 1000.0, 2
+                )
+                timings_ms["total"] = round(
+                    (time.perf_counter() - t_start) * 1000.0, 2
+                )
+                return self._error_result(
+                    filename,
+                    f"detector_failed:{self.rfdetr_reviewer.source}:{exc}",
+                    domain_id=context.domain_id,
+                    image_sha256=context.sha256,
+                    timings_ms=timings_ms,
+                )
+            timings_ms[self.rfdetr_reviewer.source] = round(
+                (time.perf_counter() - t_rf) * 1000.0, 2
+            )
+            if self._audit_writer is not None:
+                self._audit_writer.append(
+                    "proposals",
+                    {
+                        "pipeline_run_id": self.pipeline_run_id,
+                        "image_path": str(img_path),
+                        "image_sha256": context.sha256,
+                        "domain_id": context.domain_id,
+                        "source": self.rfdetr_reviewer.source,
+                        "weight_hash": self.rfdetr_reviewer.weight_hash,
+                        "input_size": self.rfdetr_reviewer.input_size,
+                        "elapsed_ms": timings_ms[self.rfdetr_reviewer.source],
+                        "proposals": [p.to_dict() for p in rf_proposals],
+                    },
+                )
+
+        clusters, divergence_flags = merge_detector_evidence(
+            all_proposals, rf_proposals, self.matching_config
+        )
+        shapes, decision = self._build_cluster_shapes_and_decisions(
+            clusters, context, divergence_flags=divergence_flags
+        )
         emitted_dicts = [shape.to_dict() for shape in shapes]
         shapes_hash = _compute_shapes_hash(emitted_dicts)
         timings_ms["total"] = round((time.perf_counter() - t_start) * 1000.0, 2)
@@ -439,3 +538,5 @@ class AircraftCascade(Model):
     def unload(self) -> None:
         for detector in self.detectors:
             detector.unload()
+        if self.rfdetr_reviewer is not None:
+            self.rfdetr_reviewer.unload()

@@ -25,3 +25,14 @@ detectors:
   - source: r4
     framework: yolo11
     config_path: /path/to/aircraft_cascade_v1/r4_1920.yaml
+rfdetr_reviewer:
+  source: rfdetr
+  framework: rfdetr
+  # Evaluate both rfdetr_ema_704.yaml and rfdetr_regular_704.yaml during first-batch calibration.
+  config_path: /path/to/aircraft_cascade_v1/rfdetr_ema_704.yaml
+trigger_policy:
+  calibration: true
+  review_small_objects: true
+  review_low_margin: true
+  audit_rate: 0.05
+  audit_seed: 20261202
