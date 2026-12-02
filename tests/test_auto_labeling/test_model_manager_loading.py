@@ -178,3 +178,19 @@ def test_resolver_only_imports_selected_model(
 
     assert result is model_cls
     assert imports == [(model_type, (class_name,), 1)]
+
+
+def test_resolver_only_imports_aircraft_cascade_when_selected(monkeypatch):
+    model_cls = Mock()
+    imports = []
+
+    def import_model(name, globals=None, locals=None, fromlist=(), level=0):
+        imports.append((name, fromlist, level))
+        return SimpleNamespace(AircraftCascade=model_cls)
+
+    with monkeypatch.context() as context:
+        context.setattr(builtins, "__import__", import_model)
+        result = model_manager._get_model_class("aircraft_cascade")
+
+    assert result is model_cls
+    assert imports == [("aircraft.model", ("AircraftCascade",), 1)]

@@ -1,4 +1,5 @@
 _CUSTOM_MODELS = [
+    "aircraft_cascade",
     "remote_server",
     "florence2",
     "doclayout_yolo",

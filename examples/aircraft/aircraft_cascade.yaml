@@ -1,0 +1,27 @@
+type: aircraft_cascade
+name: aircraft_cascade_v1
+display_name: Aircraft Tiered Cascade (Calibration)
+# Optional external manifest path; omit to read xanylabeling_domain.json in image folder.
+# domain_manifest_path: /path/to/xanylabeling_domain.json
+# Optional fresh run directory for append-only audit JSONL (must be empty or not exist).
+# audit_run_dir: /path/to/local_runs/run_001
+matching:
+  iou_thresholds:
+    "<15": 0.35
+    "15-30": 0.45
+    "30-60": 0.50
+    ">60": 0.55
+  centre_pads:
+    "<15": 4.0
+    "15-30": 6.0
+    "30-60": 8.0
+    ">60": 12.0
+  localization_iou_floor: 0.20
+  max_size_ratio: 2.5
+detectors:
+  - source: r7
+    framework: yolo11
+    config_path: /path/to/aircraft_cascade_v1/r7_1280.yaml
+  - source: r4
+    framework: yolo11
+    config_path: /path/to/aircraft_cascade_v1/r4_1920.yaml

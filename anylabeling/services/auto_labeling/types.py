@@ -20,6 +20,7 @@ class AutoLabelingResult:
         tags=None,
         flags=None,
         relations=None,
+        image_metadata=None,
     ):
         """Initialize AutoLabelingResult
 
@@ -34,6 +35,9 @@ class AutoLabelingResult:
             tags (List[str], optional): Image-level tags. Defaults to None.
             flags (Dict[str, bool], optional): Image-level classification
                 flags to update. Defaults to None.
+            relations (List[dict], optional): Shape relations. Defaults to None.
+            image_metadata (dict, optional): Top-level image metadata (such as
+                tiered pipeline routing state). Defaults to None.
         """
 
         self.shapes = shapes
@@ -43,6 +47,7 @@ class AutoLabelingResult:
         self.tags = tags
         self.flags = flags
         self.relations = relations
+        self.image_metadata = image_metadata
         self.failed = False
 
 

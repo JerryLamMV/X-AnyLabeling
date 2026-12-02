@@ -388,6 +388,10 @@ def _get_model_class(model_type):  # noqa: C901
         from .geco import GeCo
 
         return GeCo
+    elif model_type == "aircraft_cascade":
+        from .aircraft.model import AircraftCascade
+
+        return AircraftCascade
     elif model_type == "rfdetr":
         from .rfdetr import RFDETR
 

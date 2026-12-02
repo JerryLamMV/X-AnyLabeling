@@ -1,0 +1,441 @@
+"""Tiered aircraft cascade pseudo-model implementing X-AnyLabeling's Model interface."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Sequence
+
+from PyQt6 import QtCore
+
+from anylabeling.views.labeling.shape import Shape
+
+from ..model import Model
+from ..types import AutoLabelingResult
+from .audit import AuditWriter
+from .contracts import ImageDecision, ObjectDecision, build_pipeline_metadata
+from .detectors import DetectorExecutionError, DetectorPort, build_detector_from_spec
+from .domain import (
+    DOMAIN_MANIFEST_FILENAME,
+    ImageContext,
+    build_image_context,
+    load_domain_manifest,
+)
+from .proposals import MatchingConfig, Proposal, ProposalCluster, match_sources
+
+
+def _fallback_shapes_hash(shapes: Sequence[dict[str, Any]]) -> str:
+    """Deterministic fallback hash used before Task 6 persistence module is imported."""
+    normalized = []
+    for item in shapes:
+        points = [
+            [round(float(pt[0]), 3), round(float(pt[1]), 3)]
+            for pt in item.get("points", [])
+        ]
+        proposal_id = item.get("proposal_id")
+        if proposal_id is None and isinstance(item.get("other_data"), dict):
+            proposal_id = item["other_data"].get("proposal_id")
+        normalized.append(
+            {
+                "label": item.get("label"),
+                "shape_type": item.get("shape_type", "rectangle"),
+                "points": points,
+                "group_id": item.get("group_id"),
+                "difficult": bool(item.get("difficult", False)),
+                "description": item.get("description") or "",
+                "review_status": item.get("review_status", "pending"),
+                "proposal_id": proposal_id,
+            }
+        )
+    normalized.sort(key=lambda row: json.dumps(row, sort_keys=True))
+    raw = json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _compute_shapes_hash(shapes: Sequence[dict[str, Any]]) -> str:
+    try:
+        from .persistence import canonical_shapes_hash
+
+        return canonical_shapes_hash(shapes)
+    except ImportError:
+        return _fallback_shapes_hash(shapes)
+
+
+def _xyxy_to_rectangle_shape(
+    *,
+    label: str,
+    score: float | None,
+    xyxy: tuple[float, float, float, float],
+    other_data: dict[str, Any],
+) -> Shape:
+    x1, y1, x2, y2 = xyxy
+    shape = Shape(
+        label=label,
+        score=score,
+        shape_type="rectangle",
+        description="",
+    )
+    shape.add_point(QtCore.QPointF(x1, y1))
+    shape.add_point(QtCore.QPointF(x2, y1))
+    shape.add_point(QtCore.QPointF(x2, y2))
+    shape.add_point(QtCore.QPointF(x1, y2))
+    shape.other_data.update(other_data)
+    return shape
+
+
+class AircraftCascade(Model):
+    """Serial multi-detector cascade for FixedWing / MultRotor auto-labeling."""
+
+    class Meta(Model.Meta):
+        required_config_names = ["type", "name", "display_name"]
+        widgets = ["button_run"]
+        output_modes = {"rectangle": "Rectangle"}
+        default_output_mode = "rectangle"
+
+    def __init__(self, model_config, on_message) -> None:
+        super().__init__(model_config, on_message)
+        self.replace = False
+        self.pipeline_run_id = str(
+            self.config.get("pipeline_run_id") or f"run_{uuid.uuid4().hex[:12]}"
+        )
+        self.manifest_path = (
+            Path(self.config["domain_manifest_path"])
+            if self.config.get("domain_manifest_path")
+            else None
+        )
+        matching_cfg = self.config.get("matching") or {}
+        self.matching_config = MatchingConfig(
+            iou_thresholds=matching_cfg.get(
+                "iou_thresholds",
+                {"<15": 0.35, "15-30": 0.45, "30-60": 0.50, ">60": 0.55},
+            ),
+            centre_pads=matching_cfg.get(
+                "centre_pads",
+                {"<15": 4.0, "15-30": 6.0, "30-60": 8.0, ">60": 12.0},
+            ),
+            localization_iou_floor=float(
+                matching_cfg.get("localization_iou_floor", 0.20)
+            ),
+            max_size_ratio=float(matching_cfg.get("max_size_ratio", 2.5)),
+        )
+
+        detector_specs = self.config.get("detectors") or []
+        if not detector_specs:
+            raise ValueError("aircraft_cascade requires at least one detector entry")
+
+        seen_sources: set[str] = set()
+        self.detectors: list[DetectorPort] = []
+        for spec in detector_specs:
+            detector = build_detector_from_spec(spec, on_message=self.on_message)
+            if detector.source in seen_sources:
+                raise ValueError(f"Duplicate detector source: {detector.source!r}")
+            seen_sources.add(detector.source)
+            self.detectors.append(detector)
+
+        self._audit_writer: AuditWriter | None = None
+        if self.config.get("audit_run_dir"):
+            self._audit_writer = AuditWriter.create(
+                Path(self.config["audit_run_dir"]),
+                {
+                    "pipeline_run_id": self.pipeline_run_id,
+                    "model_type": "aircraft_cascade",
+                    "sources": [d.source for d in self.detectors],
+                    "mode": "calibration",
+                },
+            )
+
+    def _is_cancelled(self) -> bool:
+        return bool(self._cancel_event is not None and self._cancel_event.is_set())
+
+    def _error_result(
+        self,
+        filename: str | None,
+        reason: str,
+        *,
+        domain_id: str = "unknown:unknown:0x0",
+        image_sha256: str = "",
+        timings_ms: dict[str, float] | None = None,
+    ) -> AutoLabelingResult:
+        pipeline_meta = build_pipeline_metadata(
+            image_route="review_error",
+            review_required=True,
+            auto_exportable=False,
+            domain_id=domain_id,
+            pipeline_run_id=self.pipeline_run_id,
+            source_shapes_hash=_compute_shapes_hash([]),
+            reason=reason,
+        )
+        if self._audit_writer is not None:
+            self._audit_writer.append(
+                "decisions",
+                {
+                    "pipeline_run_id": self.pipeline_run_id,
+                    "image_path": str(filename) if filename else "",
+                    "image_sha256": image_sha256,
+                    "domain_id": domain_id,
+                    "image_route": "review_error",
+                    "review_required": True,
+                    "auto_exportable": False,
+                    "reason": reason,
+                    "source_shapes_hash": pipeline_meta["source_shapes_hash"],
+                    "emitted_shapes": [],
+                    "timings_ms": timings_ms or {},
+                },
+            )
+        result = AutoLabelingResult(
+            [],
+            replace=False,
+            image_path=filename,
+            image_metadata={"pipeline": pipeline_meta},
+        )
+        result.failed = True
+        return result
+
+    def _build_cluster_shapes_and_decisions(
+        self,
+        clusters: Sequence[ProposalCluster],
+        context: ImageContext,
+    ) -> tuple[list[Shape], ImageDecision]:
+        shapes: list[Shape] = []
+        obj_decisions: list[ObjectDecision] = []
+
+        for cluster in clusters:
+            anchor = cluster.anchor
+            sources_meta = [
+                {"source": p.source, "weight_hash": p.weight_hash}
+                for p in cluster.proposals
+            ]
+            source_scores = {p.source: p.score for p in cluster.proposals}
+            is_single_source = len(cluster.proposals) == 1
+            tier = "review_rescue" if is_single_source else "review_consensus"
+            reason = (
+                f"calibration:{cluster.relation}"
+                if not is_single_source
+                else f"calibration:single_source:{cluster.relation}"
+            )
+            obj_decisions.append(
+                ObjectDecision(
+                    proposal_id=anchor.proposal_id,
+                    acceptance_tier=tier,
+                    reason=reason,
+                    auto_exportable=False,
+                )
+            )
+            other_data = {
+                "review_status": "pending",
+                "proposal_id": anchor.proposal_id,
+                "proposal_sources": sources_meta,
+                "source_scores": source_scores,
+                "detector_relation": cluster.relation,
+                "acceptance_tier": tier,
+                "pipeline_run_id": self.pipeline_run_id,
+                "domain_id": context.domain_id,
+                "box_source": anchor.source,
+            }
+            shapes.append(
+                _xyxy_to_rectangle_shape(
+                    label=anchor.label,
+                    score=anchor.score,
+                    xyxy=anchor.xyxy,
+                    other_data=other_data,
+                )
+            )
+
+        if not shapes:
+            decision = ImageDecision(
+                image_route="review_no_detection",
+                review_required=True,
+                auto_exportable=False,
+                objects=(),
+                reason="no_detector_proposals",
+            )
+        else:
+            decision = ImageDecision(
+                image_route="review_required",
+                review_required=True,
+                auto_exportable=False,
+                objects=tuple(obj_decisions),
+                reason="calibration_mode",
+            )
+        return shapes, decision
+
+    def predict_shapes(self, image, filename=None) -> AutoLabelingResult:
+        """Run serial dual-YOLO cascade and return non-destructive calibration results."""
+        t_start = time.perf_counter()
+        timings_ms: dict[str, float] = {}
+
+        if not filename:
+            return self._error_result(filename, "missing_filename")
+        img_path = Path(filename)
+        if not img_path.is_file():
+            return self._error_result(filename, f"image_not_found:{filename}")
+
+        try:
+            manifest = load_domain_manifest(img_path.parent, self.manifest_path)
+            context = build_image_context(img_path, manifest)
+        except Exception as exc:
+            return self._error_result(filename, f"image_context_error:{exc}")
+
+        all_proposals: list[Proposal] = []
+        for detector in self.detectors:
+            if self._is_cancelled():
+                timings_ms["total"] = round((time.perf_counter() - t_start) * 1000.0, 2)
+                return self._error_result(
+                    filename,
+                    "cancelled",
+                    domain_id=context.domain_id,
+                    image_sha256=context.sha256,
+                    timings_ms=timings_ms,
+                )
+            t0 = time.perf_counter()
+            try:
+                props = detector.predict(image, filename)
+            except Exception as exc:
+                timings_ms[detector.source] = round(
+                    (time.perf_counter() - t0) * 1000.0, 2
+                )
+                timings_ms["total"] = round(
+                    (time.perf_counter() - t_start) * 1000.0, 2
+                )
+                return self._error_result(
+                    filename,
+                    f"detector_failed:{detector.source}:{exc}",
+                    domain_id=context.domain_id,
+                    image_sha256=context.sha256,
+                    timings_ms=timings_ms,
+                )
+            timings_ms[detector.source] = round(
+                (time.perf_counter() - t0) * 1000.0, 2
+            )
+            all_proposals.extend(props)
+            if self._audit_writer is not None:
+                self._audit_writer.append(
+                    "proposals",
+                    {
+                        "pipeline_run_id": self.pipeline_run_id,
+                        "image_path": str(img_path),
+                        "image_sha256": context.sha256,
+                        "domain_id": context.domain_id,
+                        "source": detector.source,
+                        "weight_hash": detector.weight_hash,
+                        "input_size": detector.input_size,
+                        "elapsed_ms": timings_ms[detector.source],
+                        "proposals": [p.to_dict() for p in props],
+                    },
+                )
+
+        clusters = match_sources(all_proposals, self.matching_config)
+        shapes, decision = self._build_cluster_shapes_and_decisions(clusters, context)
+        emitted_dicts = [shape.to_dict() for shape in shapes]
+        shapes_hash = _compute_shapes_hash(emitted_dicts)
+        timings_ms["total"] = round((time.perf_counter() - t_start) * 1000.0, 2)
+
+        pipeline_meta = build_pipeline_metadata(
+            image_route=decision.image_route,
+            review_required=decision.review_required,
+            auto_exportable=decision.auto_exportable,
+            audit_selected=decision.audit_selected,
+            domain_id=context.domain_id,
+            pipeline_run_id=self.pipeline_run_id,
+            source_shapes_hash=shapes_hash,
+            reason=decision.reason,
+        )
+
+        if self._audit_writer is not None:
+            self._audit_writer.append(
+                "decisions",
+                {
+                    "pipeline_run_id": self.pipeline_run_id,
+                    "image_path": str(img_path),
+                    "image_sha256": context.sha256,
+                    "domain_id": context.domain_id,
+                    "batch_id": context.batch_id,
+                    "width": context.width,
+                    "height": context.height,
+                    "image_route": decision.image_route,
+                    "review_required": decision.review_required,
+                    "auto_exportable": decision.auto_exportable,
+                    "audit_selected": decision.audit_selected,
+                    "reason": decision.reason,
+                    "source_shapes_hash": shapes_hash,
+                    "objects": [obj.to_dict() for obj in decision.objects],
+                    "emitted_shapes": emitted_dicts,
+                    "timings_ms": timings_ms,
+                },
+            )
+
+        return AutoLabelingResult(
+            shapes,
+            replace=False,
+            image_path=filename,
+            image_metadata={"pipeline": pipeline_meta, "timings_ms": timings_ms},
+        )
+
+    def should_skip_existing_label(self, label_data: dict[str, Any]) -> bool:
+        """Return True when existing label state must not be re-inferred or overwritten."""
+        from .persistence import pipeline_rerun_allowed
+
+        return not pipeline_rerun_allowed(label_data)
+
+    def record_skipped_image(self, image_path: str, reason: str = "skipped_human_locked") -> None:
+        """Log pre-inference skip event into decisions.jsonl when audit logging is active."""
+        if self._audit_writer is None:
+            return
+        self._audit_writer.append(
+            "decisions",
+            {
+                "pipeline_run_id": self.pipeline_run_id,
+                "image_path": str(image_path),
+                "image_route": "skipped_human_locked",
+                "review_required": False,
+                "auto_exportable": False,
+                "reason": reason,
+                "emitted_shapes": [],
+            },
+        )
+
+    def get_batch_run_summary(self, image_files: Sequence[str]) -> str:
+        """Read-only domain & mode summary shown in Auto Run confirmation dialog."""
+        if not image_files:
+            return "Domain: unknown | Mode: calibration"
+        first_root = Path(image_files[0]).parent
+        manifest_file = (
+            self.manifest_path
+            if self.manifest_path is not None
+            else first_root / DOMAIN_MANIFEST_FILENAME
+        )
+        manifest = load_domain_manifest(first_root, self.manifest_path)
+        if manifest is None:
+            return (
+                f"Manifest: missing/invalid ({manifest_file}) | "
+                "Domain: unknown | Mode: calibration"
+            )
+        resolutions: set[str] = set()
+        for img_file in image_files[:200]:
+            try:
+                from PIL import Image
+
+                with Image.open(img_file) as img:
+                    resolutions.add(f"{img.size[0]}x{img.size[1]}")
+            except Exception:
+                resolutions.add("unreadable")
+            if len(resolutions) > 1:
+                break
+        if len(resolutions) == 1:
+            res_token = next(iter(resolutions))
+            domain_display = f"{manifest.camera_id}:{manifest.scene_id}:{res_token}"
+        else:
+            domain_display = (
+                f"{manifest.camera_id}:{manifest.scene_id}:mixed_resolution"
+            )
+        return (
+            f"Manifest: {manifest_file} | Domain: {domain_display} | "
+            "Mode: calibration"
+        )
+
+    def unload(self) -> None:
+        for detector in self.detectors:
+            detector.unload()
