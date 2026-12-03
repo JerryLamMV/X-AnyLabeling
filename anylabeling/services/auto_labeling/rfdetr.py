@@ -31,6 +31,8 @@ class RFDETR(Model):
             "button_run",
             "input_conf",
             "edit_conf",
+            "input_min_area",
+            "edit_min_area",
             "toggle_preserve_existing_annotations",
             "button_classes_filter",
         ]
@@ -70,16 +72,52 @@ class RFDETR(Model):
         self.has_mask = self.num_outputs == 3
 
         self.conf_thres = self.config.get("conf_threshold", 0.50)
+        self.min_area = self._coerce_min_area(self.config.get("min_area", 0))
         self.num_select = self.config.get("num_select", 300)
         self.show_boxes = self.config.get("show_boxes", False)
         self.epsilon = self.config.get("epsilon", 0.001)
         self.filter_classes = None
         self.replace = True
 
+    @staticmethod
+    def _coerce_min_area(value):
+        """Return ``value`` as a non-negative float, or 0 when unusable."""
+        try:
+            min_area = float(value)
+        except (TypeError, ValueError):
+            logger.warning(
+                f"Ignoring invalid min_area config value {value!r}"
+            )
+            return 0.0
+        if not np.isfinite(min_area):
+            logger.warning(
+                f"Ignoring invalid min_area config value {value!r}"
+            )
+            return 0.0
+        return max(0.0, min_area)
+
     def set_auto_labeling_conf(self, value):
         """set auto labeling confidence threshold"""
         if value > 0:
             self.conf_thres = value
+
+    def set_auto_labeling_min_area(self, value):
+        """Set the minimum object area in pixels squared (0 disables)."""
+        try:
+            min_area = float(value)
+        except (TypeError, ValueError):
+            logger.warning(
+                f"Invalid min_area value {value!r}; keeping "
+                f"{getattr(self, 'min_area', 0)}"
+            )
+            return
+        if not np.isfinite(min_area):
+            logger.warning(
+                f"Invalid min_area value {value!r}; keeping "
+                f"{getattr(self, 'min_area', 0)}"
+            )
+            return
+        self.min_area = max(0.0, min_area)
 
     def set_auto_labeling_preserve_existing_annotations_state(self, state):
         """Toggle the preservation of existing annotations based on the checkbox state."""
@@ -208,6 +246,18 @@ class RFDETR(Model):
         boxes = boxes[0][keep]
         if masks is not None:
             masks = masks[keep]
+
+        min_area = getattr(self, "min_area", 0) or 0
+        if min_area > 0 and len(boxes) > 0:
+            areas = np.maximum(0.0, boxes[:, 2] - boxes[:, 0]) * np.maximum(
+                0.0, boxes[:, 3] - boxes[:, 1]
+            )
+            area_keep = areas >= min_area
+            boxes = boxes[area_keep]
+            scores = scores[area_keep]
+            labels = labels[area_keep]
+            if masks is not None:
+                masks = masks[area_keep]
 
         return boxes, scores, labels, masks
 
